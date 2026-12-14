@@ -466,3 +466,137 @@ def check_speech(path: str | Path, model: str = "small") -> SpeechResult:
             SpeechSegment(seg.start, seg.end, seg.text.strip()) for seg in segments
         ],
     )
+
+
+VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
+
+
+def find_videos(directory: str | Path, recursive: bool = False) -> list[Path]:
+    """Video files in a directory, sorted by path. Non-recursive by default."""
+    root = Path(directory)
+    if not root.is_dir():
+        raise ClipverdictError(f"not a directory: {root}")
+    candidates = root.rglob("*") if recursive else root.iterdir()
+    return sorted(
+        p for p in candidates
+        if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS
+    )
+
+
+@dataclass
+class CheckResult:
+    """Outcome of the one-shot delivery gate for a single file."""
+
+    probe: ProbeResult
+    assertions: list[Assertion]
+    black_segments: list[BlackSegment]
+    black_checked: bool
+    speech: dict | None  # {"pass", "detail", "segments"} or None if not asked
+    tolerance: float = 0.05
+
+    @property
+    def ok(self) -> bool:
+        return (
+            all(a.passed for a in self.assertions)
+            and (not self.black_checked or not self.black_segments)
+            and (self.speech is None or self.speech["pass"])
+        )
+
+    @property
+    def reasons(self) -> list[str]:
+        """Why the gate failed, one short string per problem."""
+        out = [
+            f"{a.name}: {assertion_detail(a, self.tolerance)}"
+            for a in self.assertions
+            if not a.passed
+        ]
+        if self.black_checked and self.black_segments:
+            spans = ", ".join(
+                f"{s.start:.3f}s-{s.end:.3f}s" for s in self.black_segments
+            )
+            out.append(
+                f"black: {len(self.black_segments)} segment(s) ({spans})"
+            )
+        if self.speech is not None and not self.speech["pass"]:
+            out.append(f"speech: {self.speech['detail']}")
+        return out
+
+    def to_dict(self) -> dict:
+        payload = self.probe.to_dict()
+        payload["assertions"] = [a.to_dict() for a in self.assertions]
+        payload["black_segments"] = [s.to_dict() for s in self.black_segments]
+        payload["black_checked"] = self.black_checked
+        if self.speech is not None:
+            payload["speech"] = self.speech
+        payload["ok"] = self.ok
+        payload["verdict"] = "PASS" if self.ok else "FAIL"
+        payload["reasons"] = self.reasons
+        return payload
+
+
+def run_check(
+    path: str | Path,
+    *,
+    expect_duration: float | None = None,
+    expect_size: str | None = None,
+    expect_fps: float | None = None,
+    max_duration: float | None = None,
+    tolerance: float = 0.05,
+    allow_black: bool = False,
+    black_min_duration: float = 0.1,
+    black_threshold: float = 0.10,
+    speech: bool = False,
+    model: str = "small",
+) -> CheckResult:
+    """The delivery gate: spec assertions + black frames (+ speech)."""
+    probe = probe_file(path)
+    assertions = check_assertions(
+        probe,
+        expect_duration=expect_duration,
+        expect_size=expect_size,
+        expect_fps=expect_fps,
+        tolerance=tolerance,
+        max_duration=max_duration,
+    )
+    segments = [] if allow_black else black_segments(
+        path, min_duration=black_min_duration, pixel_threshold=black_threshold
+    )
+
+    speech_info: dict | None = None
+    if speech:
+        result = check_speech(path, model=model)
+        if not result.available:
+            # The user explicitly asked for this gate; passing silently
+            # because the extra is missing would be a false verdict.
+            speech_info = {
+                "pass": False,
+                "detail": (
+                    "speech check requested but faster-whisper is not "
+                    "installed; enable it with: "
+                    "pip install 'clipverdict[speech]'"
+                ),
+                "segments": [],
+            }
+        elif not result.has_audio:
+            speech_info = {"pass": True, "detail": "no audio stream",
+                           "segments": []}
+        else:
+            found = [s.to_dict() for s in result.segments if s.text]
+            speech_info = {
+                "pass": not result.speech_detected,
+                "detail": (
+                    f"{len(found)} speech segment(s) found"
+                    if result.speech_detected
+                    else "no speech detected"
+                ),
+                "segments": found,
+            }
+
+    return CheckResult(
+        probe=probe,
+        assertions=assertions,
+        black_segments=segments,
+        black_checked=not allow_black,
+        speech=speech_info,
+        tolerance=tolerance,
+    )

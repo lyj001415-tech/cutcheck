@@ -60,6 +60,23 @@ class ClipverdictTestCase(unittest.TestCase):
         if proc.returncode != 0:
             raise RuntimeError(f"sample generation failed: {proc.stderr}")
 
+        # A clean 5s clip with no black segment, for batch tests.
+        cls.good = cls.dir / "good.mp4"
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=5",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-shortest",
+                str(cls.good),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"good sample failed: {proc.stderr}")
+
     @classmethod
     def tearDownClass(cls):
         cls.tmp.cleanup()
@@ -159,6 +176,78 @@ class ClipverdictTestCase(unittest.TestCase):
         self.assertEqual(payload["verdict"], "FAIL")
         self.assertTrue(payload["black_checked"])
         self.assertEqual(len(payload["black_segments"]), 1)
+
+    # -- batch check ------------------------------------------------------
+
+    def _batch_dir(self, name: str) -> Path:
+        d = self.dir / name
+        d.mkdir(exist_ok=True)
+        return d
+
+    def test_batch_mixed_pass_fail(self):
+        d = self._batch_dir("batch-mixed")
+        shutil.copy(self.good, d / "good.mp4")
+        shutil.copy(self.sample, d / "bad.mp4")  # has the black segment
+        (d / "notes.txt").write_text("not a video, must be ignored")
+        proc = run_cli(
+            "check", str(d),
+            "--expect-duration", "5.0", "--expect-size", "1280x720",
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("PASS  good.mp4", proc.stdout)
+        self.assertIn("FAIL  bad.mp4", proc.stdout)
+        self.assertIn("black:", proc.stdout)
+        self.assertIn("summary: 1 passed, 1 failed (2 files)", proc.stdout)
+
+    def test_batch_all_pass_exit_0(self):
+        d = self._batch_dir("batch-good")
+        shutil.copy(self.good, d / "a.mp4")
+        shutil.copy(self.good, d / "b.mp4")
+        proc = run_cli(
+            "check", str(d),
+            "--expect-duration", "5.0", "--preset", "landscape-720",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("summary: 2 passed, 0 failed (2 files)", proc.stdout)
+
+    def test_batch_json(self):
+        d = self._batch_dir("batch-json")
+        shutil.copy(self.good, d / "good.mp4")
+        shutil.copy(self.sample, d / "bad.mp4")
+        proc = run_cli(
+            "check", str(d), "--expect-duration", "5.0", "--json"
+        )
+        self.assertEqual(proc.returncode, 1)
+        entries = json.loads(proc.stdout)
+        self.assertEqual(len(entries), 2)
+        verdicts = {Path(e["file"]).name: e["verdict"] for e in entries}
+        self.assertEqual(verdicts, {"bad.mp4": "FAIL", "good.mp4": "PASS"})
+        bad = next(e for e in entries if e["file"].endswith("bad.mp4"))
+        self.assertTrue(any(r.startswith("black:") for r in bad["reasons"]))
+
+    def test_batch_recursive(self):
+        d = self._batch_dir("batch-recursive")
+        sub = d / "sub"
+        sub.mkdir(exist_ok=True)
+        shutil.copy(self.good, sub / "nested.mp4")
+        proc = run_cli("check", str(d), "--expect-duration", "5.0")
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("no video files", proc.stderr)
+        proc = run_cli(
+            "check", str(d), "--expect-duration", "5.0", "--recursive"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("PASS  sub/nested.mp4", proc.stdout)
+
+    def test_batch_unreadable_file_fails_but_continues(self):
+        d = self._batch_dir("batch-broken")
+        shutil.copy(self.good, d / "good.mp4")
+        (d / "broken.mp4").write_text("this is not really an mp4")
+        proc = run_cli("check", str(d), "--expect-duration", "5.0")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("PASS  good.mp4", proc.stdout)
+        self.assertIn("FAIL  broken.mp4", proc.stdout)
+        self.assertIn("summary: 1 passed, 1 failed (2 files)", proc.stdout)
 
     # -- presets ----------------------------------------------------------
 

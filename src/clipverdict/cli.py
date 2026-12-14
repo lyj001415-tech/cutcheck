@@ -14,6 +14,7 @@ from pathlib import Path
 from . import __version__
 from .core import (
     PRESETS,
+    VIDEO_EXTENSIONS,
     ClipverdictError,
     assertion_detail,
     black_segments,
@@ -21,10 +22,12 @@ from .core import (
     check_speech,
     contact_sheet,
     extract_frames,
+    find_videos,
     get_preset,
     parse_size,
     parse_timestamps,
     probe_file,
+    run_check,
     trim_video,
 )
 
@@ -87,82 +90,98 @@ def cmd_probe(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-def cmd_check(args: argparse.Namespace) -> int:
-    """One-shot delivery gate: spec assertions + black frames (+ speech)."""
-    probe = probe_file(args.file)
-    assertions = check_assertions(
-        probe, tolerance=args.tolerance, **_resolve_specs(args)
-    )
-    segments = [] if args.allow_black else black_segments(
-        args.file,
-        min_duration=args.black_min_duration,
-        pixel_threshold=args.black_threshold,
-    )
-    black_ok = args.allow_black or not segments
+def _check_kwargs(args: argparse.Namespace) -> dict:
+    return {
+        **_resolve_specs(args),
+        "tolerance": args.tolerance,
+        "allow_black": args.allow_black,
+        "black_min_duration": args.black_min_duration,
+        "black_threshold": args.black_threshold,
+        "speech": args.speech,
+        "model": args.model,
+    }
 
-    speech_ok: bool | None = None
-    speech_detail = ""
-    speech_segments: list[dict] = []
-    if args.speech:
-        result = check_speech(args.file, model=args.model)
-        if not result.available:
-            # The user explicitly asked for this gate; passing silently
-            # because the extra is missing would be a false verdict.
-            speech_ok = False
-            speech_detail = (
-                "speech check requested but faster-whisper is not installed; "
-                "enable it with: pip install 'clipverdict[speech]'"
-            )
-        elif not result.has_audio:
-            speech_ok = True
-            speech_detail = "no audio stream"
-        else:
-            speech_ok = not result.speech_detected
-            speech_segments = [s.to_dict() for s in result.segments if s.text]
-            speech_detail = (
-                f"{len(speech_segments)} speech segment(s) found"
-                if result.speech_detected
-                else "no speech detected"
-            )
 
-    ok = all(a.passed for a in assertions) and black_ok and speech_ok is not False
-
-    if args.json:
-        payload = probe.to_dict()
-        payload["assertions"] = [a.to_dict() for a in assertions]
-        payload["black_segments"] = [s.to_dict() for s in segments]
-        payload["black_checked"] = not args.allow_black
-        if args.speech:
-            payload["speech"] = {
-                "pass": speech_ok,
-                "detail": speech_detail,
-                "segments": speech_segments,
-            }
-        payload["ok"] = ok
-        payload["verdict"] = "PASS" if ok else "FAIL"
-        print(json.dumps(payload, indent=2))
+def _print_check_result(result, args: argparse.Namespace) -> None:
+    probe = result.probe
+    print(f"file:     {probe.file}")
+    print(f"duration: {_fmt_duration(probe.duration)}")
+    print(f"size:     {probe.size or 'unknown'}")
+    print(f"fps:      {_fmt_fps(probe.fps)}")
+    _print_assertions(result.assertions, args.tolerance)
+    if not result.black_checked:
+        print("[SKIP] black: not checked (--allow-black)")
+    elif result.black_segments:
+        spans = ", ".join(
+            f"{seg.start:.3f}s-{seg.end:.3f}s" for seg in result.black_segments
+        )
+        print(
+            f"[FAIL] black: {len(result.black_segments)} "
+            f"black segment(s): {spans}"
+        )
     else:
-        print(f"file:     {probe.file}")
-        print(f"duration: {_fmt_duration(probe.duration)}")
-        print(f"size:     {probe.size or 'unknown'}")
-        print(f"fps:      {_fmt_fps(probe.fps)}")
-        _print_assertions(assertions, args.tolerance)
-        if args.allow_black:
-            print("[SKIP] black: not checked (--allow-black)")
-        elif segments:
-            spans = ", ".join(
-                f"{s.start:.3f}s-{s.end:.3f}s" for s in segments
-            )
-            print(f"[FAIL] black: {len(segments)} black segment(s): {spans}")
-        else:
-            print("[PASS] black: no black segments")
-        if args.speech:
-            mark = "PASS" if speech_ok else "FAIL"
-            print(f"[{mark}] speech: {speech_detail}")
-            for seg in speech_segments:
-                print(f"  [{seg['start']:.2f}s - {seg['end']:.2f}s] {seg['text']}")
-        print(f"verdict: {'PASS' if ok else 'FAIL'}")
-    return 0 if ok else 1
+        print("[PASS] black: no black segments")
+    if result.speech is not None:
+        mark = "PASS" if result.speech["pass"] else "FAIL"
+        print(f"[{mark}] speech: {result.speech['detail']}")
+        for seg in result.speech["segments"]:
+            print(f"  [{seg['start']:.2f}s - {seg['end']:.2f}s] {seg['text']}")
+    print(f"verdict: {'PASS' if result.ok else 'FAIL'}")
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    """One-shot delivery gate for a file, or every video in a directory."""
+    target = Path(args.file)
+    if target.is_dir():
+        return _cmd_check_batch(args, target)
+    if args.recursive:
+        raise ClipverdictError(
+            "--recursive only applies when checking a directory"
+        )
+    result = run_check(args.file, **_check_kwargs(args))
+    if args.json:
+        print(json.dumps(result.to_dict(), indent=2))
+    else:
+        _print_check_result(result, args)
+    return 0 if result.ok else 1
+
+
+def _cmd_check_batch(args: argparse.Namespace, directory: Path) -> int:
+    files = find_videos(directory, recursive=args.recursive)
+    if not files:
+        raise ClipverdictError(
+            f"no video files ({', '.join(sorted(VIDEO_EXTENSIONS))}) "
+            f"found in {directory}"
+            + ("" if args.recursive else " (try --recursive for subfolders)")
+        )
+    entries: list[dict] = []
+    passed = 0
+    for path in files:
+        label = str(path.relative_to(directory))
+        try:
+            result = run_check(path, **_check_kwargs(args))
+        except ClipverdictError as exc:
+            # One unreadable file shouldn't sink the whole batch.
+            entries.append({
+                "file": str(path), "ok": False, "verdict": "FAIL",
+                "reasons": [str(exc)], "error": str(exc),
+            })
+            if not args.json:
+                print(f"FAIL  {label} — {exc}")
+            continue
+        entries.append(result.to_dict())
+        if result.ok:
+            passed += 1
+            if not args.json:
+                print(f"PASS  {label}")
+        elif not args.json:
+            print(f"FAIL  {label} — {'; '.join(result.reasons)}")
+    failed = len(files) - passed
+    if args.json:
+        print(json.dumps(entries, indent=2))
+    else:
+        print(f"summary: {passed} passed, {failed} failed ({len(files)} files)")
+    return 0 if failed == 0 else 1
 
 
 def cmd_frames(args: argparse.Namespace) -> int:
@@ -279,7 +298,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="one-shot delivery gate: specs + black frames (+ speech), "
         "single PASS/FAIL verdict",
     )
-    p.add_argument("file")
+    p.add_argument("file", help="video file, or a directory to check in batch")
+    p.add_argument(
+        "--recursive",
+        action="store_true",
+        help="with a directory, also check videos in subfolders",
+    )
     p.add_argument("--expect-duration", type=float, metavar="SECONDS")
     p.add_argument("--expect-size", metavar="WIDTHxHEIGHT", help="e.g. 1280x720")
     p.add_argument("--expect-fps", type=float, metavar="FPS")
