@@ -19,7 +19,11 @@ from pathlib import Path
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC_DIR))
 
-from clipverdict.core import black_segments, probe_file  # noqa: E402
+from clipverdict.core import (  # noqa: E402
+    black_segments,
+    measure_loudness,
+    probe_file,
+)
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess:
@@ -76,6 +80,21 @@ class ClipverdictTestCase(unittest.TestCase):
         )
         if proc.returncode != 0:
             raise RuntimeError(f"good sample failed: {proc.stderr}")
+
+        # Same picture, no audio track at all.
+        cls.noaudio = cls.dir / "noaudio.mp4"
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=5",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-an",
+                str(cls.noaudio),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"noaudio sample failed: {proc.stderr}")
 
     @classmethod
     def tearDownClass(cls):
@@ -287,6 +306,59 @@ class ClipverdictTestCase(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("[FAIL] max_duration", proc.stdout)
+
+    # -- loudness ---------------------------------------------------------
+
+    def test_loudness_sine_tone(self):
+        # The sample's audio is a full-scale-ish 440 Hz sine; loudnorm
+        # puts it around -22 LUFS. Assert a plausible range, not an
+        # exact figure, so ffmpeg version differences don't flake this.
+        result = measure_loudness(self.sample)
+        self.assertTrue(result.has_audio)
+        self.assertGreater(result.integrated_lufs, -30.0)
+        self.assertLess(result.integrated_lufs, -10.0)
+        self.assertLessEqual(result.true_peak_dbtp, 0.5)
+
+    def test_loudness_cli_and_json(self):
+        proc = run_cli("loudness", str(self.sample))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("LUFS", proc.stdout)
+        self.assertIn("dBTP", proc.stdout)
+        proc = run_cli("loudness", str(self.sample), "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["has_audio"])
+        self.assertIsInstance(payload["integrated_lufs"], float)
+
+    def test_loudness_no_audio_stream(self):
+        result = measure_loudness(self.noaudio)
+        self.assertFalse(result.has_audio)
+        proc = run_cli("loudness", str(self.noaudio))
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("no audio stream", proc.stdout)
+
+    def test_check_expect_lufs(self):
+        measured = measure_loudness(self.sample).integrated_lufs
+        proc = run_cli(
+            "check", str(self.sample), "--allow-black",
+            "--expect-lufs", f"{measured:.1f}",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] loudness", proc.stdout)
+        proc = run_cli(
+            "check", str(self.sample), "--allow-black",
+            "--expect-lufs", "-14",
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[FAIL] loudness: expected -14.0 LUFS", proc.stdout)
+        self.assertIn("verdict: FAIL", proc.stdout)
+
+    def test_check_expect_lufs_no_audio_fails(self):
+        proc = run_cli(
+            "check", str(self.noaudio), "--expect-lufs", "-14"
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("loudness: no audio stream", proc.stdout)
 
     # -- black ----------------------------------------------------------
 

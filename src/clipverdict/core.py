@@ -492,6 +492,7 @@ class CheckResult:
     black_segments: list[BlackSegment]
     black_checked: bool
     speech: dict | None  # {"pass", "detail", "segments"} or None if not asked
+    loudness: dict | None = None  # {"pass", "detail", ...} or None if not asked
     tolerance: float = 0.05
 
     @property
@@ -500,6 +501,7 @@ class CheckResult:
             all(a.passed for a in self.assertions)
             and (not self.black_checked or not self.black_segments)
             and (self.speech is None or self.speech["pass"])
+            and (self.loudness is None or self.loudness["pass"])
         )
 
     @property
@@ -517,6 +519,8 @@ class CheckResult:
             out.append(
                 f"black: {len(self.black_segments)} segment(s) ({spans})"
             )
+        if self.loudness is not None and not self.loudness["pass"]:
+            out.append(f"loudness: {self.loudness['detail']}")
         if self.speech is not None and not self.speech["pass"]:
             out.append(f"speech: {self.speech['detail']}")
         return out
@@ -526,6 +530,8 @@ class CheckResult:
         payload["assertions"] = [a.to_dict() for a in self.assertions]
         payload["black_segments"] = [s.to_dict() for s in self.black_segments]
         payload["black_checked"] = self.black_checked
+        if self.loudness is not None:
+            payload["loudness"] = self.loudness
         if self.speech is not None:
             payload["speech"] = self.speech
         payload["ok"] = self.ok
@@ -547,6 +553,8 @@ def run_check(
     black_threshold: float = 0.10,
     speech: bool = False,
     model: str = "small",
+    expect_lufs: float | None = None,
+    lufs_tolerance: float = 1.0,
 ) -> CheckResult:
     """The delivery gate: spec assertions + black frames (+ speech)."""
     probe = probe_file(path)
@@ -592,11 +600,115 @@ def run_check(
                 "segments": found,
             }
 
+    loudness_info: dict | None = None
+    if expect_lufs is not None:
+        measured = measure_loudness(path)
+        if not measured.has_audio:
+            loudness_info = {
+                "pass": False,
+                "detail": "no audio stream to measure",
+                "expected_lufs": expect_lufs,
+                "tolerance": lufs_tolerance,
+                **measured.to_dict(),
+            }
+        else:
+            got = measured.integrated_lufs
+            loudness_info = {
+                "pass": abs(got - expect_lufs) <= lufs_tolerance,
+                "detail": (
+                    f"expected {expect_lufs:.1f} LUFS "
+                    f"(±{lufs_tolerance:g}), got {got:.1f} LUFS"
+                ),
+                "expected_lufs": expect_lufs,
+                "tolerance": lufs_tolerance,
+                **measured.to_dict(),
+            }
+
     return CheckResult(
         probe=probe,
         assertions=assertions,
         black_segments=segments,
         black_checked=not allow_black,
         speech=speech_info,
+        loudness=loudness_info,
         tolerance=tolerance,
     )
+
+
+@dataclass
+class LoudnessResult:
+    has_audio: bool
+    integrated_lufs: float | None = None
+    true_peak_dbtp: float | None = None
+    loudness_range_lu: float | None = None
+
+    def to_dict(self) -> dict:
+        def num(value: float | None) -> float | None:
+            # Silence measures as -inf, which JSON can't represent.
+            if value is None or not math.isfinite(value):
+                return None
+            return round(value, 2)
+
+        return {
+            "has_audio": self.has_audio,
+            "integrated_lufs": num(self.integrated_lufs),
+            "true_peak_dbtp": num(self.true_peak_dbtp),
+            "loudness_range_lu": num(self.loudness_range_lu),
+        }
+
+
+def _has_audio_stream(path: Path) -> bool:
+    ffprobe = _require_tool("ffprobe")
+    proc = _run(
+        [
+            ffprobe, "-v", "error",
+            "-select_streams", "a",
+            "-show_entries", "stream=codec_type",
+            "-of", "csv=p=0",
+            str(path),
+        ]
+    )
+    return proc.returncode == 0 and "audio" in proc.stdout
+
+
+def measure_loudness(path: str | Path) -> LoudnessResult:
+    """Integrated loudness (LUFS) and true peak via ffmpeg's loudnorm.
+
+    Runs loudnorm in analysis mode and parses the JSON it prints. Works on
+    audio-only files too. A file with no audio stream returns
+    ``has_audio=False`` rather than raising.
+    """
+    p = _check_input_file(path)
+    if not _has_audio_stream(p):
+        return LoudnessResult(has_audio=False)
+    ffmpeg = _require_tool("ffmpeg")
+    proc = _run(
+        [
+            ffmpeg, "-v", "info",
+            "-i", str(p),
+            "-vn",
+            "-af", "loudnorm=print_format=json",
+            "-f", "null", "-",
+        ]
+    )
+    # loudnorm prints a JSON block at the end of stderr.
+    start = proc.stderr.rfind("{")
+    end = proc.stderr.rfind("}")
+    if proc.returncode != 0 or start == -1 or end < start:
+        detail = proc.stderr.strip().splitlines()
+        raise ClipverdictError(
+            f"ffmpeg could not measure loudness of {p}"
+            + (f": {detail[-1]}" if detail else "")
+        )
+    try:
+        stats = json.loads(proc.stderr[start:end + 1])
+        return LoudnessResult(
+            has_audio=True,
+            integrated_lufs=float(stats["input_i"]),
+            true_peak_dbtp=float(stats["input_tp"]),
+            loudness_range_lu=float(stats["input_lra"]),
+        )
+    except (json.JSONDecodeError, KeyError, ValueError) as exc:
+        raise ClipverdictError(
+            f"could not parse loudnorm output for {p}: {exc}"
+        ) from exc

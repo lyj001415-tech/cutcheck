@@ -24,6 +24,7 @@ from .core import (
     extract_frames,
     find_videos,
     get_preset,
+    measure_loudness,
     parse_size,
     parse_timestamps,
     probe_file,
@@ -99,6 +100,8 @@ def _check_kwargs(args: argparse.Namespace) -> dict:
         "black_threshold": args.black_threshold,
         "speech": args.speech,
         "model": args.model,
+        "expect_lufs": args.expect_lufs,
+        "lufs_tolerance": args.lufs_tolerance,
     }
 
 
@@ -121,6 +124,9 @@ def _print_check_result(result, args: argparse.Namespace) -> None:
         )
     else:
         print("[PASS] black: no black segments")
+    if result.loudness is not None:
+        mark = "PASS" if result.loudness["pass"] else "FAIL"
+        print(f"[{mark}] loudness: {result.loudness['detail']}")
     if result.speech is not None:
         mark = "PASS" if result.speech["pass"] else "FAIL"
         print(f"[{mark}] speech: {result.speech['detail']}")
@@ -182,6 +188,25 @@ def _cmd_check_batch(args: argparse.Namespace, directory: Path) -> int:
     else:
         print(f"summary: {passed} passed, {failed} failed ({len(files)} files)")
     return 0 if failed == 0 else 1
+
+
+def cmd_loudness(args: argparse.Namespace) -> int:
+    result = measure_loudness(args.file)
+    if not result.has_audio:
+        if args.json:
+            print(json.dumps({"file": args.file, **result.to_dict()},
+                             indent=2))
+        else:
+            print(f"no audio stream in {args.file}; nothing to measure")
+        return 1
+    if args.json:
+        print(json.dumps({"file": args.file, **result.to_dict()}, indent=2))
+    else:
+        print(f"file:       {args.file}")
+        print(f"integrated: {result.integrated_lufs:.1f} LUFS")
+        print(f"true peak:  {result.true_peak_dbtp:.1f} dBTP")
+        print(f"range:      {result.loudness_range_lu:.1f} LU")
+    return 0
 
 
 def cmd_frames(args: argparse.Namespace) -> int:
@@ -353,8 +378,24 @@ def build_parser() -> argparse.ArgumentParser:
         default="small",
         help="faster-whisper model name for --speech (default: small)",
     )
+    p.add_argument(
+        "--expect-lufs", type=float, metavar="LUFS",
+        help="also fail unless integrated loudness is near this "
+        "(e.g. -14 for most platforms)",
+    )
+    p.add_argument(
+        "--lufs-tolerance", type=float, default=1.0, metavar="LU",
+        help="allowed loudness deviation (default: 1.0)",
+    )
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_check)
+
+    p = sub.add_parser(
+        "loudness", help="measure integrated loudness (LUFS) and true peak"
+    )
+    p.add_argument("file")
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_loudness)
 
     p = sub.add_parser("frames", help="extract still frames at given timestamps")
     p.add_argument("file")
