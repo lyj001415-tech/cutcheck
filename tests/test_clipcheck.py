@@ -112,6 +112,54 @@ class ClipcheckTestCase(unittest.TestCase):
         self.assertEqual(len(payload["assertions"]), 1)
         self.assertTrue(payload["assertions"][0]["pass"])
 
+    # -- check (one-shot gate) ------------------------------------------
+
+    def test_check_fails_on_black_segment(self):
+        # Specs are right, but the sample has a 1s black segment.
+        proc = run_cli(
+            "check", str(self.sample),
+            "--expect-duration", "5.0",
+            "--expect-size", "1280x720",
+            "--expect-fps", "24",
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[PASS] duration", proc.stdout)
+        self.assertIn("[FAIL] black", proc.stdout)
+        self.assertIn("verdict: FAIL", proc.stdout)
+
+    def test_check_passes_with_allow_black(self):
+        proc = run_cli(
+            "check", str(self.sample),
+            "--expect-duration", "5.0",
+            "--expect-size", "1280x720",
+            "--expect-fps", "24",
+            "--allow-black",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[SKIP] black", proc.stdout)
+        self.assertIn("verdict: PASS", proc.stdout)
+
+    def test_check_fails_on_wrong_duration(self):
+        proc = run_cli(
+            "check", str(self.sample),
+            "--expect-duration", "8.0", "--allow-black",
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[FAIL] duration", proc.stdout)
+        self.assertIn("verdict: FAIL", proc.stdout)
+
+    def test_check_json_verdict(self):
+        proc = run_cli(
+            "check", str(self.sample),
+            "--expect-duration", "5.0", "--json",
+        )
+        self.assertEqual(proc.returncode, 1)  # black segment fails the gate
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["verdict"], "FAIL")
+        self.assertTrue(payload["black_checked"])
+        self.assertEqual(len(payload["black_segments"]), 1)
+
     # -- black ----------------------------------------------------------
 
     def test_black_finds_segment(self):

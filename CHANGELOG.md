@@ -4,6 +4,16 @@ All notable changes to clipcheck are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+
+- `clipcheck check` — one-shot delivery gate combining the spec
+  assertions, black-frame scan, and optional `--speech` check into a
+  single PASS/FAIL verdict (exit 0/1), with `--allow-black` and
+  `--json` support. Requesting `--speech` without the extra installed
+  fails the gate instead of silently passing.
+
 ## [0.1.0] - 2026-12-14
 
 ### Added

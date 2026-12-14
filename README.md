@@ -13,7 +13,7 @@ second is black; a voice you never asked for is mumbling over the
 soundtrack. Checking every clip by eye in a player is slow and easy to
 get wrong.
 
-`clipcheck` distills a real video-production QA workflow into five
+`clipcheck` distills a real video-production QA workflow into six
 small commands. The core is Python standard library only — all media
 work is delegated to `ffmpeg`/`ffprobe`, which you almost certainly
 already have.
@@ -34,6 +34,34 @@ pip install 'clipcheck[speech]'
 ```
 
 ## Usage
+
+### `check` — the one-shot delivery gate
+
+Spec assertions, black-frame scan, and (optionally) the speech check in a
+single command, ending in one verdict:
+
+```sh
+clipcheck check clip.mp4 --expect-duration 8.0 --expect-size 1280x720 --expect-fps 24
+```
+
+```
+file:     clip.mp4
+duration: 8.000s
+size:     1280x720
+fps:      24
+[PASS] duration: expected 8.000s (±0.05s), got 8.000s
+[PASS] size: expected 1280x720, got 1280x720
+[PASS] fps: expected 24, got 24
+[PASS] black: no black segments
+verdict: PASS
+```
+
+Any failure flips the verdict to `FAIL` and the exit code to `1`.
+`--allow-black` skips the black-frame scan (intentional fades),
+`--speech` adds the unintended-voice check (needs the `speech` extra;
+if you ask for it without the extra installed, the gate fails rather
+than silently passing), and `--json` gives machine-readable output
+including `"verdict"`.
 
 ### `probe` — specs + assertions
 

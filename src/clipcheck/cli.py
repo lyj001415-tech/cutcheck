@@ -75,6 +75,100 @@ def cmd_probe(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def cmd_check(args: argparse.Namespace) -> int:
+    """One-shot delivery gate: spec assertions + black frames (+ speech)."""
+    probe = probe_file(args.file)
+    expect_size = parse_size(args.expect_size) if args.expect_size else None
+    assertions = check_assertions(
+        probe,
+        expect_duration=args.expect_duration,
+        expect_size=expect_size,
+        expect_fps=args.expect_fps,
+        tolerance=args.tolerance,
+    )
+    segments = [] if args.allow_black else black_segments(
+        args.file,
+        min_duration=args.black_min_duration,
+        pixel_threshold=args.black_threshold,
+    )
+    black_ok = args.allow_black or not segments
+
+    speech_ok: bool | None = None
+    speech_detail = ""
+    speech_segments: list[dict] = []
+    if args.speech:
+        result = check_speech(args.file, model=args.model)
+        if not result.available:
+            # The user explicitly asked for this gate; passing silently
+            # because the extra is missing would be a false verdict.
+            speech_ok = False
+            speech_detail = (
+                "speech check requested but faster-whisper is not installed; "
+                "enable it with: pip install 'clipcheck[speech]'"
+            )
+        elif not result.has_audio:
+            speech_ok = True
+            speech_detail = "no audio stream"
+        else:
+            speech_ok = not result.speech_detected
+            speech_segments = [s.to_dict() for s in result.segments if s.text]
+            speech_detail = (
+                f"{len(speech_segments)} speech segment(s) found"
+                if result.speech_detected
+                else "no speech detected"
+            )
+
+    ok = all(a.passed for a in assertions) and black_ok and speech_ok is not False
+
+    if args.json:
+        payload = probe.to_dict()
+        payload["assertions"] = [a.to_dict() for a in assertions]
+        payload["black_segments"] = [s.to_dict() for s in segments]
+        payload["black_checked"] = not args.allow_black
+        if args.speech:
+            payload["speech"] = {
+                "pass": speech_ok,
+                "detail": speech_detail,
+                "segments": speech_segments,
+            }
+        payload["ok"] = ok
+        payload["verdict"] = "PASS" if ok else "FAIL"
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"file:     {probe.file}")
+        print(f"duration: {_fmt_duration(probe.duration)}")
+        print(f"size:     {probe.size or 'unknown'}")
+        print(f"fps:      {_fmt_fps(probe.fps)}")
+        for a in assertions:
+            mark = "PASS" if a.passed else "FAIL"
+            if a.name == "duration":
+                detail = (
+                    f"expected {_fmt_duration(a.expected)} "
+                    f"(±{args.tolerance:g}s), got {_fmt_duration(a.actual)}"
+                )
+            elif a.name == "fps":
+                detail = f"expected {_fmt_fps(a.expected)}, got {_fmt_fps(a.actual)}"
+            else:
+                detail = f"expected {a.expected}, got {a.actual}"
+            print(f"[{mark}] {a.name}: {detail}")
+        if args.allow_black:
+            print("[SKIP] black: not checked (--allow-black)")
+        elif segments:
+            spans = ", ".join(
+                f"{s.start:.3f}s-{s.end:.3f}s" for s in segments
+            )
+            print(f"[FAIL] black: {len(segments)} black segment(s): {spans}")
+        else:
+            print("[PASS] black: no black segments")
+        if args.speech:
+            mark = "PASS" if speech_ok else "FAIL"
+            print(f"[{mark}] speech: {speech_detail}")
+            for seg in speech_segments:
+                print(f"  [{seg['start']:.2f}s - {seg['end']:.2f}s] {seg['text']}")
+        print(f"verdict: {'PASS' if ok else 'FAIL'}")
+    return 0 if ok else 1
+
+
 def cmd_frames(args: argparse.Namespace) -> int:
     timestamps = parse_timestamps(args.at)
     frames = extract_frames(args.file, timestamps, args.out)
@@ -173,6 +267,54 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_probe)
+
+    p = sub.add_parser(
+        "check",
+        help="one-shot delivery gate: specs + black frames (+ speech), "
+        "single PASS/FAIL verdict",
+    )
+    p.add_argument("file")
+    p.add_argument("--expect-duration", type=float, metavar="SECONDS")
+    p.add_argument("--expect-size", metavar="WIDTHxHEIGHT", help="e.g. 1280x720")
+    p.add_argument("--expect-fps", type=float, metavar="FPS")
+    p.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.05,
+        metavar="SECONDS",
+        help="allowed duration deviation (default: 0.05)",
+    )
+    p.add_argument(
+        "--allow-black",
+        action="store_true",
+        help="skip the black-frame check (e.g. intentional fade to black)",
+    )
+    p.add_argument(
+        "--black-min-duration",
+        type=float,
+        default=0.1,
+        metavar="SECONDS",
+        help="minimum black segment length to fail on (default: 0.1)",
+    )
+    p.add_argument(
+        "--black-threshold",
+        type=float,
+        default=0.10,
+        metavar="0..1",
+        help="pixel blackness threshold (default: 0.10)",
+    )
+    p.add_argument(
+        "--speech",
+        action="store_true",
+        help="also fail if speech is detected (needs clipcheck[speech])",
+    )
+    p.add_argument(
+        "--model",
+        default="small",
+        help="faster-whisper model name for --speech (default: small)",
+    )
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_check)
 
     p = sub.add_parser("frames", help="extract still frames at given timestamps")
     p.add_argument("file")
