@@ -1,0 +1,243 @@
+"""Command-line interface for clipcheck.
+
+Exit codes: 0 = success / all assertions pass, 1 = an assertion failed,
+2 = usage or file error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from . import __version__
+from .core import (
+    ClipcheckError,
+    black_segments,
+    check_assertions,
+    check_speech,
+    contact_sheet,
+    extract_frames,
+    parse_size,
+    parse_timestamps,
+    probe_file,
+    trim_video,
+)
+
+
+def _fmt_duration(value: float | None) -> str:
+    return "unknown" if value is None else f"{value:.3f}s"
+
+
+def _fmt_fps(value: float | None) -> str:
+    if value is None:
+        return "unknown"
+    return f"{value:g}" if abs(value - round(value)) < 0.001 else f"{value:.3f}"
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    probe = probe_file(args.file)
+    expect_size = parse_size(args.expect_size) if args.expect_size else None
+    assertions = check_assertions(
+        probe,
+        expect_duration=args.expect_duration,
+        expect_size=expect_size,
+        expect_fps=args.expect_fps,
+        tolerance=args.tolerance,
+    )
+    ok = all(a.passed for a in assertions)
+
+    if args.json:
+        payload = probe.to_dict()
+        payload["assertions"] = [a.to_dict() for a in assertions]
+        payload["ok"] = ok
+        print(json.dumps(payload, indent=2))
+    else:
+        print(f"file:     {probe.file}")
+        print(f"duration: {_fmt_duration(probe.duration)}")
+        print(f"size:     {probe.size or 'unknown'}")
+        print(f"fps:      {_fmt_fps(probe.fps)}")
+        print(f"video:    {probe.video_codec or 'unknown'}")
+        print(f"audio:    {probe.audio_codec or 'none'}")
+        for a in assertions:
+            mark = "PASS" if a.passed else "FAIL"
+            if a.name == "duration":
+                detail = (
+                    f"expected {_fmt_duration(a.expected)} "
+                    f"(±{args.tolerance:g}s), got {_fmt_duration(a.actual)}"
+                )
+            elif a.name == "fps":
+                detail = f"expected {_fmt_fps(a.expected)}, got {_fmt_fps(a.actual)}"
+            else:
+                detail = f"expected {a.expected}, got {a.actual}"
+            print(f"[{mark}] {a.name}: {detail}")
+    return 0 if ok else 1
+
+
+def cmd_frames(args: argparse.Namespace) -> int:
+    timestamps = parse_timestamps(args.at)
+    frames = extract_frames(args.file, timestamps, args.out)
+    for frame in frames:
+        print(frame)
+    if args.sheet:
+        sheet = contact_sheet(frames, Path(args.out) / "contact_sheet.jpg")
+        print(sheet)
+    return 0
+
+
+def cmd_black(args: argparse.Namespace) -> int:
+    segments = black_segments(
+        args.file,
+        min_duration=args.min_duration,
+        pixel_threshold=args.threshold,
+    )
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "file": args.file,
+                    "black_segments": [s.to_dict() for s in segments],
+                },
+                indent=2,
+            )
+        )
+    elif not segments:
+        print(f"no black segments found in {args.file}")
+    else:
+        print(f"{len(segments)} black segment(s) in {args.file}:")
+        for seg in segments:
+            print(
+                f"  {seg.start:.3f}s - {seg.end:.3f}s "
+                f"(duration {seg.duration:.3f}s)"
+            )
+    return 0
+
+
+def cmd_trim(args: argparse.Namespace) -> int:
+    source = probe_file(args.file)
+    if source.duration is not None and source.duration < args.duration:
+        print(
+            f"warning: source is only {_fmt_duration(source.duration)}, "
+            f"shorter than the requested {args.duration:g}s",
+            file=sys.stderr,
+        )
+    result = trim_video(args.file, args.duration, args.out)
+    print(f"wrote {args.out}")
+    print(f"duration: {_fmt_duration(result.duration)}")
+    return 0
+
+
+def cmd_speech(args: argparse.Namespace) -> int:
+    result = check_speech(args.file, model=args.model)
+    if not result.available:
+        print(
+            "speech check is not enabled: faster-whisper is not installed.\n"
+            "Enable it with:  pip install 'clipcheck[speech]'"
+        )
+        return 0
+    if not result.has_audio:
+        print(f"no audio stream in {args.file}; nothing to transcribe")
+        return 0
+    if result.speech_detected:
+        print(f"speech detected in {args.file}:")
+        for seg in result.segments:
+            if seg.text:
+                print(f"  [{seg.start:.2f}s - {seg.end:.2f}s] {seg.text}")
+    else:
+        print(f"no speech detected in {args.file}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="clipcheck",
+        description="Verify AI-generated (or any) videos before delivery.",
+    )
+    parser.add_argument(
+        "--version", action="version", version=f"clipcheck {__version__}"
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("probe", help="show specs and check them against expectations")
+    p.add_argument("file")
+    p.add_argument("--expect-duration", type=float, metavar="SECONDS")
+    p.add_argument("--expect-size", metavar="WIDTHxHEIGHT", help="e.g. 1280x720")
+    p.add_argument("--expect-fps", type=float, metavar="FPS")
+    p.add_argument(
+        "--tolerance",
+        type=float,
+        default=0.05,
+        metavar="SECONDS",
+        help="allowed duration deviation (default: 0.05)",
+    )
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_probe)
+
+    p = sub.add_parser("frames", help="extract still frames at given timestamps")
+    p.add_argument("file")
+    p.add_argument(
+        "--at",
+        required=True,
+        metavar="T1,T2,...",
+        help="comma-separated timestamps in seconds, e.g. 1,3,5,7",
+    )
+    p.add_argument("--out", required=True, metavar="DIR", help="output directory")
+    p.add_argument(
+        "--sheet",
+        action="store_true",
+        help="also build a contact_sheet.jpg from the frames",
+    )
+    p.set_defaults(func=cmd_frames)
+
+    p = sub.add_parser("black", help="list black segments (ffmpeg blackdetect)")
+    p.add_argument("file")
+    p.add_argument(
+        "--min-duration",
+        type=float,
+        default=0.1,
+        metavar="SECONDS",
+        help="minimum black segment length to report (default: 0.1)",
+    )
+    p.add_argument(
+        "--threshold",
+        type=float,
+        default=0.10,
+        metavar="0..1",
+        help="pixel blackness threshold (default: 0.10)",
+    )
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_black)
+
+    p = sub.add_parser("trim", help="trim to an exact duration (re-encoded)")
+    p.add_argument("file")
+    p.add_argument("--duration", type=float, required=True, metavar="SECONDS")
+    p.add_argument("--out", required=True, metavar="OUT.mp4")
+    p.set_defaults(func=cmd_trim)
+
+    p = sub.add_parser(
+        "speech", help="check for speech in the audio (needs clipcheck[speech])"
+    )
+    p.add_argument("file")
+    p.add_argument(
+        "--model",
+        default="small",
+        help="faster-whisper model name (default: small)",
+    )
+    p.set_defaults(func=cmd_speech)
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except ClipcheckError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

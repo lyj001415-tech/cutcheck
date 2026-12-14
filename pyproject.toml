@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clipcheck"
+version = "0.1.0"
+description = "Verify AI-generated (or any) videos before delivery: exact duration, size, fps, black frames, contact sheets, speech check."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "lyj001415-tech" }]
+keywords = ["video", "ffmpeg", "qa", "ai-video", "cli"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Video",
+]
+
+[project.optional-dependencies]
+speech = ["faster-whisper"]
+
+[project.scripts]
+clipcheck = "clipcheck.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/lyj001415-tech/clipcheck"
+
+[tool.setuptools.packages.find]
+where = ["src"]

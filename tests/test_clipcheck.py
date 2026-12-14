@@ -1,0 +1,174 @@
+"""End-to-end tests for clipcheck.
+
+A synthetic sample video is generated once with ffmpeg's lavfi sources:
+2s of testsrc2, 1s of pure black, 2s of testsrc2 (1280x720 @ 24fps),
+plus a 440 Hz sine tone as audio. Total duration: 5.0s, with a black
+segment from 2.0s to 3.0s.
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+sys.path.insert(0, str(SRC_DIR))
+
+from clipcheck.core import black_segments, probe_file  # noqa: E402
+
+
+def run_cli(*args: str) -> subprocess.CompletedProcess:
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(SRC_DIR) + os.pathsep + env.get("PYTHONPATH", "")
+    return subprocess.run(
+        [sys.executable, "-m", "clipcheck", *args],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),
+                     "ffmpeg/ffprobe required")
+class ClipcheckTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.dir = Path(cls.tmp.name)
+        cls.sample = cls.dir / "sample.mp4"
+        proc = subprocess.run(
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=2",
+                "-f", "lavfi", "-i", "color=black:size=1280x720:rate=24:duration=1",
+                "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24:duration=2",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=5",
+                "-filter_complex", "[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]",
+                "-map", "[v]", "-map", "3:a",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p",
+                "-c:a", "aac",
+                str(cls.sample),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            raise RuntimeError(f"sample generation failed: {proc.stderr}")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    # -- probe ----------------------------------------------------------
+
+    def test_probe_values(self):
+        probe = probe_file(self.sample)
+        self.assertAlmostEqual(probe.duration, 5.0, delta=0.1)
+        self.assertEqual(probe.size, "1280x720")
+        self.assertAlmostEqual(probe.fps, 24.0, delta=0.01)
+        self.assertEqual(probe.video_codec, "h264")
+        self.assertTrue(probe.has_audio)
+        self.assertEqual(probe.audio_codec, "aac")
+
+    def test_probe_assertions_pass_exit_0(self):
+        proc = run_cli(
+            "probe", str(self.sample),
+            "--expect-duration", "5.0",
+            "--expect-size", "1280x720",
+            "--expect-fps", "24",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] duration", proc.stdout)
+        self.assertIn("[PASS] size", proc.stdout)
+        self.assertIn("[PASS] fps", proc.stdout)
+
+    def test_probe_assertions_fail_exit_1(self):
+        proc = run_cli(
+            "probe", str(self.sample), "--expect-duration", "8.0"
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[FAIL] duration", proc.stdout)
+
+    def test_probe_missing_file_exit_2(self):
+        proc = run_cli("probe", str(self.dir / "does-not-exist.mp4"))
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("error:", proc.stderr)
+
+    def test_probe_json(self):
+        proc = run_cli(
+            "probe", str(self.sample),
+            "--expect-duration", "5.0", "--json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["size"], "1280x720")
+        self.assertTrue(payload["has_audio"])
+        self.assertEqual(len(payload["assertions"]), 1)
+        self.assertTrue(payload["assertions"][0]["pass"])
+
+    # -- black ----------------------------------------------------------
+
+    def test_black_finds_segment(self):
+        segments = black_segments(self.sample)
+        self.assertEqual(len(segments), 1)
+        self.assertAlmostEqual(segments[0].start, 2.0, delta=0.15)
+        self.assertAlmostEqual(segments[0].end, 3.0, delta=0.15)
+        self.assertAlmostEqual(segments[0].duration, 1.0, delta=0.15)
+
+    def test_black_cli_json(self):
+        proc = run_cli("black", str(self.sample), "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertEqual(len(payload["black_segments"]), 1)
+
+    # -- trim -----------------------------------------------------------
+
+    def test_trim_exact_duration(self):
+        out = self.dir / "trimmed.mp4"
+        proc = run_cli(
+            "trim", str(self.sample),
+            "--duration", "3.0", "--out", str(out),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("duration: 3.000s", proc.stdout)
+        probe = probe_file(out)
+        self.assertAlmostEqual(probe.duration, 3.0, delta=0.05)
+        self.assertTrue(probe.has_audio)
+
+    # -- frames ---------------------------------------------------------
+
+    def test_frames_extraction_and_sheet(self):
+        out_dir = self.dir / "frames"
+        proc = run_cli(
+            "frames", str(self.sample),
+            "--at", "0.5,2.5,4.5",
+            "--out", str(out_dir),
+            "--sheet",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for name in ("frame_0.5s.jpg", "frame_2.5s.jpg", "frame_4.5s.jpg",
+                     "contact_sheet.jpg"):
+            path = out_dir / name
+            self.assertTrue(path.exists(), f"missing {name}")
+            self.assertGreater(path.stat().st_size, 0)
+
+    # -- speech ---------------------------------------------------------
+
+    @unittest.skipIf(
+        importlib.util.find_spec("faster_whisper") is not None,
+        "faster-whisper installed; missing-dependency path not applicable",
+    )
+    def test_speech_without_optional_dep(self):
+        proc = run_cli("speech", str(self.sample))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("clipcheck[speech]", proc.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

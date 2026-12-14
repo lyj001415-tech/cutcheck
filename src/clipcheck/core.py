@@ -1,0 +1,426 @@
+"""Core probing/checking logic for clipcheck.
+
+Everything here is standard-library only; media inspection and processing
+are delegated to the ``ffprobe``/``ffmpeg`` command-line tools, which must
+be on ``PATH``.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import shutil
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+class ClipcheckError(Exception):
+    """A user-facing error (missing file, bad media, missing ffmpeg...).
+
+    The CLI turns these into exit code 2.
+    """
+
+
+def _require_tool(name: str) -> str:
+    path = shutil.which(name)
+    if path is None:
+        raise ClipcheckError(
+            f"{name} not found on PATH. clipcheck needs ffmpeg/ffprobe installed "
+            "(https://ffmpeg.org/download.html)."
+        )
+    return path
+
+
+def _run(cmd: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
+def _check_input_file(path: str | Path) -> Path:
+    p = Path(path)
+    if not p.exists():
+        raise ClipcheckError(f"file not found: {p}")
+    if not p.is_file():
+        raise ClipcheckError(f"not a file: {p}")
+    return p
+
+
+def _parse_rate(rate: str | None) -> float | None:
+    """Parse an ffprobe frame-rate string like ``30000/1001`` into a float."""
+    if not rate:
+        return None
+    try:
+        num, _, den = rate.partition("/")
+        num_f = float(num)
+        den_f = float(den) if den else 1.0
+    except ValueError:
+        return None
+    if den_f == 0:
+        return None
+    return num_f / den_f
+
+
+@dataclass
+class ProbeResult:
+    file: str
+    duration: float | None
+    width: int | None
+    height: int | None
+    fps: float | None
+    video_codec: str | None
+    audio_codec: str | None
+
+    @property
+    def has_audio(self) -> bool:
+        return self.audio_codec is not None
+
+    @property
+    def size(self) -> str | None:
+        if self.width is None or self.height is None:
+            return None
+        return f"{self.width}x{self.height}"
+
+    def to_dict(self) -> dict:
+        return {
+            "file": self.file,
+            "duration": None if self.duration is None else round(self.duration, 3),
+            "width": self.width,
+            "height": self.height,
+            "size": self.size,
+            "fps": None if self.fps is None else round(self.fps, 3),
+            "video_codec": self.video_codec,
+            "audio_codec": self.audio_codec,
+            "has_audio": self.has_audio,
+        }
+
+
+def probe_file(path: str | Path) -> ProbeResult:
+    """Probe a media file with ffprobe and return the key delivery specs."""
+    p = _check_input_file(path)
+    ffprobe = _require_tool("ffprobe")
+    proc = _run(
+        [
+            ffprobe,
+            "-v", "error",
+            "-show_format",
+            "-show_streams",
+            "-of", "json",
+            str(p),
+        ]
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip().splitlines()
+        raise ClipcheckError(
+            f"ffprobe could not read {p}" + (f": {detail[-1]}" if detail else "")
+        )
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:  # pragma: no cover - ffprobe is reliable
+        raise ClipcheckError(f"could not parse ffprobe output for {p}: {exc}") from exc
+
+    streams = data.get("streams", [])
+    video = next((s for s in streams if s.get("codec_type") == "video"), None)
+    audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    if video is None:
+        raise ClipcheckError(f"no video stream found in {p}")
+
+    duration = None
+    fmt_duration = data.get("format", {}).get("duration")
+    if fmt_duration is not None:
+        duration = float(fmt_duration)
+    elif video.get("duration") is not None:
+        duration = float(video["duration"])
+
+    fps = _parse_rate(video.get("avg_frame_rate")) or _parse_rate(
+        video.get("r_frame_rate")
+    )
+
+    return ProbeResult(
+        file=str(p),
+        duration=duration,
+        width=video.get("width"),
+        height=video.get("height"),
+        fps=fps,
+        video_codec=video.get("codec_name"),
+        audio_codec=audio.get("codec_name") if audio else None,
+    )
+
+
+@dataclass
+class Assertion:
+    name: str
+    expected: object
+    actual: object
+    passed: bool
+
+    def to_dict(self) -> dict:
+        return {
+            "name": self.name,
+            "expected": self.expected,
+            "actual": self.actual,
+            "pass": self.passed,
+        }
+
+
+def check_assertions(
+    probe: ProbeResult,
+    expect_duration: float | None = None,
+    expect_size: str | None = None,
+    expect_fps: float | None = None,
+    tolerance: float = 0.05,
+) -> list[Assertion]:
+    """Evaluate spec assertions against a probe result."""
+    assertions: list[Assertion] = []
+    if expect_duration is not None:
+        actual = None if probe.duration is None else round(probe.duration, 3)
+        passed = (
+            probe.duration is not None
+            and abs(probe.duration - expect_duration) <= tolerance
+        )
+        assertions.append(Assertion("duration", expect_duration, actual, passed))
+    if expect_size is not None:
+        assertions.append(
+            Assertion("size", expect_size, probe.size, probe.size == expect_size)
+        )
+    if expect_fps is not None:
+        actual = None if probe.fps is None else round(probe.fps, 3)
+        passed = probe.fps is not None and abs(probe.fps - expect_fps) <= 0.01
+        assertions.append(Assertion("fps", expect_fps, actual, passed))
+    return assertions
+
+
+def parse_size(text: str) -> str:
+    """Validate/normalize a ``WIDTHxHEIGHT`` string, e.g. ``1280x720``."""
+    m = re.fullmatch(r"(\d+)[xX](\d+)", text.strip())
+    if not m:
+        raise ClipcheckError(f"invalid size {text!r}; expected e.g. 1280x720")
+    return f"{int(m.group(1))}x{int(m.group(2))}"
+
+
+def parse_timestamps(text: str) -> list[float]:
+    """Parse a comma-separated list of timestamps in seconds."""
+    values: list[float] = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            value = float(part)
+        except ValueError:
+            raise ClipcheckError(f"invalid timestamp: {part!r}") from None
+        if value < 0:
+            raise ClipcheckError(f"timestamp must be >= 0: {part!r}")
+        values.append(value)
+    if not values:
+        raise ClipcheckError("no timestamps given")
+    return values
+
+
+def extract_frames(
+    path: str | Path, timestamps: list[float], out_dir: str | Path
+) -> list[Path]:
+    """Extract one JPEG per timestamp into ``out_dir``; return the paths."""
+    p = _check_input_file(path)
+    ffmpeg = _require_tool("ffmpeg")
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+
+    written: list[Path] = []
+    for ts in timestamps:
+        dest = out / f"frame_{ts:g}s.jpg"
+        proc = _run(
+            [
+                ffmpeg, "-v", "error", "-y",
+                "-ss", f"{ts:.3f}",
+                "-i", str(p),
+                "-frames:v", "1",
+                "-q:v", "3",
+                str(dest),
+            ]
+        )
+        if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
+            raise ClipcheckError(
+                f"could not extract frame at {ts:g}s from {p} "
+                "(is the timestamp past the end of the video?)"
+            )
+        written.append(dest)
+    return written
+
+
+def contact_sheet(frames: list[Path], dest: str | Path) -> Path:
+    """Tile extracted frames into a single contact-sheet JPEG."""
+    if not frames:
+        raise ClipcheckError("no frames to build a contact sheet from")
+    ffmpeg = _require_tool("ffmpeg")
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+
+    cols = math.ceil(math.sqrt(len(frames)))
+    rows = math.ceil(len(frames) / cols)
+
+    # Feed the stills through the concat demuxer, then tile them.
+    list_path = dest.with_suffix(".concat.txt")
+    lines: list[str] = []
+    for frame in frames:
+        lines.append(f"file '{frame.resolve()}'")
+        lines.append("duration 1")
+    lines.append(f"file '{frames[-1].resolve()}'")  # concat demuxer quirk
+    list_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    try:
+        proc = _run(
+            [
+                ffmpeg, "-v", "error", "-y",
+                "-f", "concat", "-safe", "0",
+                "-i", str(list_path),
+                "-vf", f"tile={cols}x{rows}:padding=4:margin=4",
+                "-frames:v", "1",
+                "-q:v", "3",
+                str(dest),
+            ]
+        )
+    finally:
+        list_path.unlink(missing_ok=True)
+    if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
+        detail = proc.stderr.strip().splitlines()
+        raise ClipcheckError(
+            "could not build contact sheet"
+            + (f": {detail[-1]}" if detail else "")
+        )
+    return dest
+
+
+@dataclass
+class BlackSegment:
+    start: float
+    end: float
+    duration: float
+
+    def to_dict(self) -> dict:
+        return {
+            "start": round(self.start, 3),
+            "end": round(self.end, 3),
+            "duration": round(self.duration, 3),
+        }
+
+
+_BLACK_RE = re.compile(
+    r"black_start:(?P<start>[\d.]+)\s+black_end:(?P<end>[\d.]+)\s+"
+    r"black_duration:(?P<duration>[\d.]+)"
+)
+
+
+def black_segments(
+    path: str | Path, min_duration: float = 0.1, pixel_threshold: float = 0.10
+) -> list[BlackSegment]:
+    """List black segments using ffmpeg's blackdetect filter."""
+    p = _check_input_file(path)
+    ffmpeg = _require_tool("ffmpeg")
+    proc = _run(
+        [
+            ffmpeg, "-v", "info",
+            "-i", str(p),
+            "-vf", f"blackdetect=d={min_duration}:pix_th={pixel_threshold}",
+            "-an",
+            "-f", "null", "-",
+        ]
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip().splitlines()
+        raise ClipcheckError(
+            f"ffmpeg could not scan {p}" + (f": {detail[-1]}" if detail else "")
+        )
+    segments = [
+        BlackSegment(float(m["start"]), float(m["end"]), float(m["duration"]))
+        for m in _BLACK_RE.finditer(proc.stderr)
+    ]
+    return segments
+
+
+def trim_video(path: str | Path, duration: float, out_path: str | Path) -> ProbeResult:
+    """Trim to an exact duration (re-encoded for frame accuracy).
+
+    Returns the probe result of the output file so callers can verify the
+    resulting duration. Audio is kept when present.
+    """
+    p = _check_input_file(path)
+    out = Path(out_path)
+    if out.resolve() == p.resolve():
+        raise ClipcheckError("output path must differ from the input file")
+    if duration <= 0:
+        raise ClipcheckError("duration must be > 0")
+    ffmpeg = _require_tool("ffmpeg")
+
+    source = probe_file(p)
+    cmd = [
+        ffmpeg, "-v", "error", "-y",
+        "-i", str(p),
+        "-t", f"{duration:.3f}",
+        "-c:v", "libx264",
+        "-pix_fmt", "yuv420p",
+    ]
+    if source.has_audio:
+        cmd += ["-c:a", "aac"]
+    else:
+        cmd += ["-an"]
+    cmd += ["-movflags", "+faststart", str(out)]
+
+    proc = _run(cmd)
+    if proc.returncode != 0 or not out.exists():
+        detail = proc.stderr.strip().splitlines()
+        raise ClipcheckError(
+            f"ffmpeg could not trim {p}" + (f": {detail[-1]}" if detail else "")
+        )
+    return probe_file(out)
+
+
+@dataclass
+class SpeechSegment:
+    start: float
+    end: float
+    text: str
+
+    def to_dict(self) -> dict:
+        return {
+            "start": round(self.start, 3),
+            "end": round(self.end, 3),
+            "text": self.text,
+        }
+
+
+@dataclass
+class SpeechResult:
+    available: bool
+    has_audio: bool = True
+    segments: list[SpeechSegment] = field(default_factory=list)
+
+    @property
+    def speech_detected(self) -> bool:
+        return any(seg.text.strip() for seg in self.segments)
+
+
+def check_speech(path: str | Path, model: str = "small") -> SpeechResult:
+    """Transcribe the audio track if faster-whisper is installed.
+
+    Never raises for a missing optional dependency: the result simply has
+    ``available=False`` and the CLI explains how to enable the check.
+    """
+    p = _check_input_file(path)
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError:
+        return SpeechResult(available=False)
+
+    probe = probe_file(p)
+    if not probe.has_audio:
+        return SpeechResult(available=True, has_audio=False)
+
+    whisper = WhisperModel(model, device="cpu", compute_type="int8")
+    segments, _info = whisper.transcribe(str(p))
+    return SpeechResult(
+        available=True,
+        has_audio=True,
+        segments=[
+            SpeechSegment(seg.start, seg.end, seg.text.strip()) for seg in segments
+        ],
+    )

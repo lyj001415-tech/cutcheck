@@ -1,0 +1,23 @@
+# Changelog
+
+All notable changes to clipcheck are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and the project uses [Semantic Versioning](https://semver.org/).
+
+## [0.1.0] - 2026-12-14
+
+### Added
+
+- `clipcheck probe` — duration, resolution, fps, and codecs via ffprobe,
+  with `--expect-duration` / `--expect-size` / `--expect-fps` assertions,
+  `--tolerance`, `--json`, and 0/1/2 exit codes.
+- `clipcheck frames` — extract JPEG stills at given timestamps, with an
+  optional `--sheet` contact sheet.
+- `clipcheck black` — list black segments via ffmpeg `blackdetect`,
+  with `--min-duration`, `--threshold`, and `--json`.
+- `clipcheck trim` — re-encode trim to an exact duration, audio kept,
+  result verified and printed.
+- `clipcheck speech` — optional faster-whisper transcription check
+  (`pip install 'clipcheck[speech]'`); degrades gracefully without it.
+- Test suite (stdlib `unittest`) that generates its own sample video
+  with ffmpeg lavfi sources.
