@@ -14,7 +14,7 @@ venv/
 .coverage
 htmlcov/
 
-# Media outputs from clipverdict runs and local experiments
+# Media outputs from cutcheck runs and local experiments
 *.mp4
 *.mov
 *.mkv

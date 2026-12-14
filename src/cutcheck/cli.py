@@ -1,4 +1,4 @@
-"""Command-line interface for clipverdict.
+"""Command-line interface for cutcheck.
 
 Exit codes: 0 = success / all assertions pass, 1 = an assertion failed,
 2 = usage or file error.
@@ -15,7 +15,7 @@ from . import __version__
 from .core import (
     PRESETS,
     VIDEO_EXTENSIONS,
-    ClipverdictError,
+    CutcheckError,
     assertion_detail,
     black_segments,
     check_assertions,
@@ -49,7 +49,7 @@ def _resolve_specs(
 ) -> dict:
     """Merge preset/config defaults with explicit flags (flags win).
 
-    Precedence, highest first: CLI flag, clipverdict.toml, --preset.
+    Precedence, highest first: CLI flag, cutcheck.toml, --preset.
     An exact expected duration replaces a preset's max-duration cap: if
     you said the clip must be 8s, also checking "at most 60s" adds
     nothing.
@@ -159,7 +159,7 @@ def cmd_check(args: argparse.Namespace) -> int:
     if target.is_dir():
         return _cmd_check_batch(args, target, config)
     if args.recursive:
-        raise ClipverdictError(
+        raise CutcheckError(
             "--recursive only applies when checking a directory"
         )
     result = run_check(args.file, **_check_kwargs(args, config))
@@ -175,7 +175,7 @@ def _cmd_check_batch(
 ) -> int:
     files = find_videos(directory, recursive=args.recursive)
     if not files:
-        raise ClipverdictError(
+        raise CutcheckError(
             f"no video files ({', '.join(sorted(VIDEO_EXTENSIONS))}) "
             f"found in {directory}"
             + ("" if args.recursive else " (try --recursive for subfolders)")
@@ -186,7 +186,7 @@ def _cmd_check_batch(
         label = str(path.relative_to(directory))
         try:
             result = run_check(path, **_check_kwargs(args, config))
-        except ClipverdictError as exc:
+        except CutcheckError as exc:
             # One unreadable file shouldn't sink the whole batch.
             entries.append({
                 "file": str(path), "ok": False, "verdict": "FAIL",
@@ -287,7 +287,7 @@ def cmd_speech(args: argparse.Namespace) -> int:
     if not result.available:
         print(
             "speech check is not enabled: faster-whisper is not installed.\n"
-            "Enable it with:  pip install 'clipverdict[speech]'"
+            "Enable it with:  pip install 'cutcheck[speech]'"
         )
         return 0
     if not result.has_audio:
@@ -305,11 +305,11 @@ def cmd_speech(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="clipverdict",
+        prog="cutcheck",
         description="Verify AI-generated (or any) videos before delivery.",
     )
     parser.add_argument(
-        "--version", action="version", version=f"clipverdict {__version__}"
+        "--version", action="version", version=f"cutcheck {__version__}"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -393,7 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--speech",
         action="store_true",
-        help="also fail if speech is detected (needs clipverdict[speech])",
+        help="also fail if speech is detected (needs cutcheck[speech])",
     )
     p.add_argument(
         "--model",
@@ -461,7 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_trim)
 
     p = sub.add_parser(
-        "speech", help="check for speech in the audio (needs clipverdict[speech])"
+        "speech", help="check for speech in the audio (needs cutcheck[speech])"
     )
     p.add_argument("file")
     p.add_argument(
@@ -479,7 +479,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except ClipverdictError as exc:
+    except CutcheckError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

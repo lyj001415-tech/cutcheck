@@ -1,4 +1,4 @@
-# clipverdict
+# cutcheck
 
 I deliver short AI-generated clips, and for a long time I verified every
 one by hand before sending it out: is it really 8.0 seconds, is it really
@@ -16,8 +16,8 @@ Needs Python 3.10+ and `ffmpeg`/`ffprobe` on your `PATH`. It's not on
 PyPI yet, so install from a clone:
 
 ```sh
-git clone https://github.com/lyj001415-tech/clipverdict
-cd clipverdict
+git clone https://github.com/lyj001415-tech/cutcheck
+cd cutcheck
 pip install .
 ```
 
@@ -33,7 +33,7 @@ pip install '.[speech]'
 you give it, scans for black segments, and ends in a single verdict:
 
 ```sh
-clipverdict check deliver/clip_a.mp4 --expect-duration 8 --expect-size 1280x720 --expect-fps 24 --expect-lufs -14
+cutcheck check deliver/clip_a.mp4 --expect-duration 8 --expect-size 1280x720 --expect-fps 24 --expect-lufs -14
 ```
 
 ```
@@ -70,7 +70,7 @@ Point `check` at a directory and it runs the same gate on every video in
 it (`.mp4`, `.mov`, `.mkv`, `.webm`), one line per file:
 
 ```sh
-clipverdict check deliver/ --expect-duration 8 --preset landscape-720
+cutcheck check deliver/ --expect-duration 8 --preset landscape-720
 ```
 
 ```
@@ -101,23 +101,23 @@ flag overrides the preset value.
 | `landscape-720` | 1280x720  | —            |
 | `landscape-1080`| 1920x1080 | —            |
 
-The table lives in one dict (`PRESETS` in `src/clipverdict/core.py`) if
+The table lives in one dict (`PRESETS` in `src/cutcheck/core.py`) if
 you want to change it. There's also a plain `--max-duration SECONDS`
 flag if you just want the length cap.
 
 ### A config file per project
 
-If there's a `clipverdict.toml` in the current directory, `check` reads
+If there's a `cutcheck.toml` in the current directory, `check` reads
 its defaults from there. I keep one in each project folder:
 
 ```toml
-# clipverdict.toml
+# cutcheck.toml
 duration = 8.0
 preset = "landscape-720"
 expect_lufs = -14.0
 ```
 
-Then `clipverdict check deliver/` just works. Recognized keys are
+Then `cutcheck check deliver/` just works. Recognized keys are
 `duration`, `size`, `fps`, `preset`, `expect_lufs`, and `allow_black`.
 Command-line flags override the file, and the file overrides the preset.
 A typo'd key is an error, not silently ignored — checking against the
@@ -132,7 +132,7 @@ off.)
 Just the specs, plus the same assertions if you pass them:
 
 ```sh
-clipverdict probe clip.mp4 --expect-duration 8 --preset landscape-720
+cutcheck probe clip.mp4 --expect-duration 8 --preset landscape-720
 ```
 
 ```
@@ -152,7 +152,7 @@ Integrated loudness and true peak, measured with ffmpeg's `loudnorm`
 filter in analysis mode:
 
 ```sh
-clipverdict loudness deliver/clip_a.mp4
+cutcheck loudness deliver/clip_a.mp4
 ```
 
 ```
@@ -172,7 +172,7 @@ contact sheet. This is how I eyeball the start, middle, and end of a
 clip without opening a player:
 
 ```sh
-clipverdict frames clip.mp4 --at 1,3,5,7 --out frames/ --sheet
+cutcheck frames clip.mp4 --at 1,3,5,7 --out frames/ --sheet
 ```
 
 ```
@@ -188,7 +188,7 @@ frames/contact_sheet.jpg
 List the black segments, using ffmpeg's `blackdetect`:
 
 ```sh
-clipverdict black deliver/clip_c.mp4
+cutcheck black deliver/clip_c.mp4
 ```
 
 ```
@@ -206,7 +206,7 @@ exact duration with a re-encode (frame-accurate, audio kept) and prints
 the verified result:
 
 ```sh
-clipverdict trim clip.mp4 --duration 8 --out clip_8s.mp4
+cutcheck trim clip.mp4 --duration 8 --out clip_8s.mp4
 ```
 
 ```
@@ -221,7 +221,7 @@ installed, this transcribes the audio track with faster-whisper and
 reports what it heard:
 
 ```sh
-clipverdict speech clip.mp4
+cutcheck speech clip.mp4
 ```
 
 ```
@@ -245,8 +245,8 @@ Issues and pull requests are welcome, especially reports from people
 delivering to platforms I don't use. To hack on it:
 
 ```sh
-git clone https://github.com/lyj001415-tech/clipverdict
-cd clipverdict
+git clone https://github.com/lyj001415-tech/cutcheck
+cd cutcheck
 python -m venv .venv && source .venv/bin/activate
 pip install -e .
 python -m unittest discover -s tests -v
@@ -261,10 +261,10 @@ behind an optional extra like `speech`.
 
 我平时交付 AI 生成的短视频，交付前总要逐条核对：时长是不是精确的
 8 秒、分辨率对不对、有没有黑帧、响度合不合平台要求、音频里有没有
-不该有的人声。clipverdict 就是把这套检查做成了命令行工具：
+不该有的人声。cutcheck 就是把这套检查做成了命令行工具：
 `check` 一条命令给单个文件或整个文件夹一个 PASS/FAIL 判定，
 带抖音/Shorts/Reels/B站等平台预设，也能读项目目录里的
-`clipverdict.toml` 作为默认规格；另外还有 `probe`（看规格）、
+`cutcheck.toml` 作为默认规格；另外还有 `probe`（看规格）、
 `loudness`（测 LUFS 响度）、`frames`（抽帧拼联系表）、
 `black`（找黑帧段）、`trim`（精确裁剪）、`speech`（查人声）。
 核心只用 Python 标准库，媒体处理交给 ffmpeg/ffprobe，

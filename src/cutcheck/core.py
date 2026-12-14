@@ -1,4 +1,4 @@
-"""Core probing/checking logic for clipverdict.
+"""Core probing/checking logic for cutcheck.
 
 Everything here is standard-library only; media inspection and processing
 are delegated to the ``ffprobe``/``ffmpeg`` command-line tools, which must
@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-class ClipverdictError(Exception):
+class CutcheckError(Exception):
     """A user-facing error (missing file, bad media, missing ffmpeg...).
 
     The CLI turns these into exit code 2.
@@ -27,8 +27,8 @@ class ClipverdictError(Exception):
 def _require_tool(name: str) -> str:
     path = shutil.which(name)
     if path is None:
-        raise ClipverdictError(
-            f"{name} not found on PATH. clipverdict needs ffmpeg/ffprobe installed "
+        raise CutcheckError(
+            f"{name} not found on PATH. cutcheck needs ffmpeg/ffprobe installed "
             "(https://ffmpeg.org/download.html)."
         )
     return path
@@ -41,9 +41,9 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess:
 def _check_input_file(path: str | Path) -> Path:
     p = Path(path)
     if not p.exists():
-        raise ClipverdictError(f"file not found: {p}")
+        raise CutcheckError(f"file not found: {p}")
     if not p.is_file():
-        raise ClipverdictError(f"not a file: {p}")
+        raise CutcheckError(f"not a file: {p}")
     return p
 
 
@@ -112,19 +112,19 @@ def probe_file(path: str | Path) -> ProbeResult:
     )
     if proc.returncode != 0:
         detail = proc.stderr.strip().splitlines()
-        raise ClipverdictError(
+        raise CutcheckError(
             f"ffprobe could not read {p}" + (f": {detail[-1]}" if detail else "")
         )
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:  # pragma: no cover - ffprobe is reliable
-        raise ClipverdictError(f"could not parse ffprobe output for {p}: {exc}") from exc
+        raise CutcheckError(f"could not parse ffprobe output for {p}: {exc}") from exc
 
     streams = data.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     if video is None:
-        raise ClipverdictError(f"no video stream found in {p}")
+        raise CutcheckError(f"no video stream found in {p}")
 
     duration = None
     fmt_duration = data.get("format", {}).get("duration")
@@ -166,7 +166,7 @@ def get_preset(name: str) -> dict:
         return PRESETS[name]
     except KeyError:
         known = ", ".join(sorted(PRESETS))
-        raise ClipverdictError(
+        raise CutcheckError(
             f"unknown preset {name!r}; available presets: {known}"
         ) from None
 
@@ -237,7 +237,7 @@ def parse_size(text: str) -> str:
     """Validate/normalize a ``WIDTHxHEIGHT`` string, e.g. ``1280x720``."""
     m = re.fullmatch(r"(\d+)[xX](\d+)", text.strip())
     if not m:
-        raise ClipverdictError(f"invalid size {text!r}; expected e.g. 1280x720")
+        raise CutcheckError(f"invalid size {text!r}; expected e.g. 1280x720")
     return f"{int(m.group(1))}x{int(m.group(2))}"
 
 
@@ -251,12 +251,12 @@ def parse_timestamps(text: str) -> list[float]:
         try:
             value = float(part)
         except ValueError:
-            raise ClipverdictError(f"invalid timestamp: {part!r}") from None
+            raise CutcheckError(f"invalid timestamp: {part!r}") from None
         if value < 0:
-            raise ClipverdictError(f"timestamp must be >= 0: {part!r}")
+            raise CutcheckError(f"timestamp must be >= 0: {part!r}")
         values.append(value)
     if not values:
-        raise ClipverdictError("no timestamps given")
+        raise CutcheckError("no timestamps given")
     return values
 
 
@@ -283,7 +283,7 @@ def extract_frames(
             ]
         )
         if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
-            raise ClipverdictError(
+            raise CutcheckError(
                 f"could not extract frame at {ts:g}s from {p} "
                 "(is the timestamp past the end of the video?)"
             )
@@ -294,7 +294,7 @@ def extract_frames(
 def contact_sheet(frames: list[Path], dest: str | Path) -> Path:
     """Tile extracted frames into a single contact-sheet JPEG."""
     if not frames:
-        raise ClipverdictError("no frames to build a contact sheet from")
+        raise CutcheckError("no frames to build a contact sheet from")
     ffmpeg = _require_tool("ffmpeg")
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -326,7 +326,7 @@ def contact_sheet(frames: list[Path], dest: str | Path) -> Path:
         list_path.unlink(missing_ok=True)
     if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
         detail = proc.stderr.strip().splitlines()
-        raise ClipverdictError(
+        raise CutcheckError(
             "could not build contact sheet"
             + (f": {detail[-1]}" if detail else "")
         )
@@ -370,7 +370,7 @@ def black_segments(
     )
     if proc.returncode != 0:
         detail = proc.stderr.strip().splitlines()
-        raise ClipverdictError(
+        raise CutcheckError(
             f"ffmpeg could not scan {p}" + (f": {detail[-1]}" if detail else "")
         )
     segments = [
@@ -389,9 +389,9 @@ def trim_video(path: str | Path, duration: float, out_path: str | Path) -> Probe
     p = _check_input_file(path)
     out = Path(out_path)
     if out.resolve() == p.resolve():
-        raise ClipverdictError("output path must differ from the input file")
+        raise CutcheckError("output path must differ from the input file")
     if duration <= 0:
-        raise ClipverdictError("duration must be > 0")
+        raise CutcheckError("duration must be > 0")
     ffmpeg = _require_tool("ffmpeg")
 
     source = probe_file(p)
@@ -411,7 +411,7 @@ def trim_video(path: str | Path, duration: float, out_path: str | Path) -> Probe
     proc = _run(cmd)
     if proc.returncode != 0 or not out.exists():
         detail = proc.stderr.strip().splitlines()
-        raise ClipverdictError(
+        raise CutcheckError(
             f"ffmpeg could not trim {p}" + (f": {detail[-1]}" if detail else "")
         )
     return probe_file(out)
@@ -476,7 +476,7 @@ def find_videos(directory: str | Path, recursive: bool = False) -> list[Path]:
     """Video files in a directory, sorted by path. Non-recursive by default."""
     root = Path(directory)
     if not root.is_dir():
-        raise ClipverdictError(f"not a directory: {root}")
+        raise CutcheckError(f"not a directory: {root}")
     candidates = root.rglob("*") if recursive else root.iterdir()
     return sorted(
         p for p in candidates
@@ -582,7 +582,7 @@ def run_check(
                 "detail": (
                     "speech check requested but faster-whisper is not "
                     "installed; enable it with: "
-                    "pip install 'clipverdict[speech]'"
+                    "pip install 'cutcheck[speech]'"
                 ),
                 "segments": [],
             }
@@ -697,7 +697,7 @@ def measure_loudness(path: str | Path) -> LoudnessResult:
     end = proc.stderr.rfind("}")
     if proc.returncode != 0 or start == -1 or end < start:
         detail = proc.stderr.strip().splitlines()
-        raise ClipverdictError(
+        raise CutcheckError(
             f"ffmpeg could not measure loudness of {p}"
             + (f": {detail[-1]}" if detail else "")
         )
@@ -710,14 +710,14 @@ def measure_loudness(path: str | Path) -> LoudnessResult:
             loudness_range_lu=float(stats["input_lra"]),
         )
     except (json.JSONDecodeError, KeyError, ValueError) as exc:
-        raise ClipverdictError(
+        raise CutcheckError(
             f"could not parse loudnorm output for {p}: {exc}"
         ) from exc
 
 
-CONFIG_FILENAME = "clipverdict.toml"
+CONFIG_FILENAME = "cutcheck.toml"
 
-# Keys check will read from clipverdict.toml, with the type each must have.
+# Keys check will read from cutcheck.toml, with the type each must have.
 _CONFIG_KEYS = {
     "duration": "a number of seconds",
     "size": 'a string like "1280x720"',
@@ -729,7 +729,7 @@ _CONFIG_KEYS = {
 
 
 def load_config(directory: str | Path | None = None) -> dict:
-    """Defaults for ``check`` from ``clipverdict.toml`` in ``directory``.
+    """Defaults for ``check`` from ``cutcheck.toml`` in ``directory``.
 
     The current directory is used when ``directory`` is None. A missing
     file is fine (returns {}); a malformed one, an unknown key, or a
@@ -743,12 +743,12 @@ def load_config(directory: str | Path | None = None) -> dict:
         with path.open("rb") as fh:
             raw = tomllib.load(fh)
     except tomllib.TOMLDecodeError as exc:
-        raise ClipverdictError(f"could not parse {path}: {exc}") from exc
+        raise CutcheckError(f"could not parse {path}: {exc}") from exc
 
     unknown = sorted(set(raw) - set(_CONFIG_KEYS))
     if unknown:
         known = ", ".join(sorted(_CONFIG_KEYS))
-        raise ClipverdictError(
+        raise CutcheckError(
             f"{path}: unknown key(s) {', '.join(unknown)}; known keys: {known}"
         )
 
@@ -756,26 +756,26 @@ def load_config(directory: str | Path | None = None) -> dict:
     for key, value in raw.items():
         if key in ("duration", "fps", "expect_lufs"):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
-                raise ClipverdictError(
+                raise CutcheckError(
                     f"{path}: {key} must be {_CONFIG_KEYS[key]}, got {value!r}"
                 )
             config[key] = float(value)
         elif key == "size":
             if not isinstance(value, str):
-                raise ClipverdictError(
+                raise CutcheckError(
                     f"{path}: size must be {_CONFIG_KEYS[key]}, got {value!r}"
                 )
             config[key] = parse_size(value)
         elif key == "preset":
             if not isinstance(value, str):
-                raise ClipverdictError(
+                raise CutcheckError(
                     f"{path}: preset must be {_CONFIG_KEYS[key]}, got {value!r}"
                 )
             get_preset(value)  # raises with the list of known presets
             config[key] = value
         elif key == "allow_black":
             if not isinstance(value, bool):
-                raise ClipverdictError(
+                raise CutcheckError(
                     f"{path}: allow_black must be true or false, got {value!r}"
                 )
             config[key] = value

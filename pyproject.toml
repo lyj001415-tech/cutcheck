@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "clipverdict"
+name = "cutcheck"
 version = "0.1.0"
 description = "Check AI-generated (or any) videos against a delivery spec before sending them out: duration, size, fps, black frames, loudness, batch folders, platform presets."
 readme = "README.md"
@@ -23,10 +23,10 @@ classifiers = [
 speech = ["faster-whisper"]
 
 [project.scripts]
-clipverdict = "clipverdict.cli:main"
+cutcheck = "cutcheck.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/lyj001415-tech/clipverdict"
+Homepage = "https://github.com/lyj001415-tech/cutcheck"
 
 [tool.setuptools.packages.find]
 where = ["src"]

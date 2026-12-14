@@ -1,4 +1,4 @@
-"""End-to-end tests for clipverdict.
+"""End-to-end tests for cutcheck.
 
 A synthetic sample video is generated once with ffmpeg's lavfi sources:
 2s of testsrc2, 1s of pure black, 2s of testsrc2 (1280x720 @ 24fps),
@@ -19,7 +19,7 @@ from pathlib import Path
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC_DIR))
 
-from clipverdict.core import (  # noqa: E402
+from cutcheck.core import (  # noqa: E402
     black_segments,
     measure_loudness,
     probe_file,
@@ -30,7 +30,7 @@ def run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC_DIR) + os.pathsep + env.get("PYTHONPATH", "")
     return subprocess.run(
-        [sys.executable, "-m", "clipverdict", *args],
+        [sys.executable, "-m", "cutcheck", *args],
         capture_output=True,
         text=True,
         env=env,
@@ -40,7 +40,7 @@ def run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),
                      "ffmpeg/ffprobe required")
-class ClipverdictTestCase(unittest.TestCase):
+class CutcheckTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -366,7 +366,7 @@ class ClipverdictTestCase(unittest.TestCase):
     def _config_dir(self, name: str, toml: str) -> Path:
         d = self.dir / name
         d.mkdir(exist_ok=True)
-        (d / "clipverdict.toml").write_text(toml)
+        (d / "cutcheck.toml").write_text(toml)
         return d
 
     def test_config_provides_defaults(self):
@@ -470,7 +470,7 @@ class ClipverdictTestCase(unittest.TestCase):
     def test_speech_without_optional_dep(self):
         proc = run_cli("speech", str(self.sample))
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("clipverdict[speech]", proc.stdout)
+        self.assertIn("cutcheck[speech]", proc.stdout)
 
 
 if __name__ == "__main__":
