@@ -13,6 +13,21 @@ and the project uses [Semantic Versioning](https://semver.org/).
   single PASS/FAIL verdict (exit 0/1), with `--allow-black` and
   `--json` support. Requesting `--speech` without the extra installed
   fails the gate instead of silently passing.
+- Batch mode: point `check` at a directory to gate every video in it
+  (`.mp4`/`.mov`/`.mkv`/`.webm`), one PASS/FAIL line per file with
+  reasons, then a summary. `--recursive` for subfolders, `--json` for
+  a list of per-file results.
+- `--preset` for `check` and `probe`: `douyin`, `shorts`, `reels`,
+  `bilibili`, `landscape-720`, `landscape-1080`. Explicit flags
+  override preset values; `--max-duration` is available on its own.
+- `clipverdict loudness` — integrated loudness (LUFS), true peak, and
+  loudness range via ffmpeg's `loudnorm` analysis, with `--json`.
+  `check --expect-lufs -14` (plus `--lufs-tolerance`) makes loudness
+  part of the delivery gate.
+- `clipverdict.toml` in the current directory supplies `check`
+  defaults (`duration`, `size`, `fps`, `preset`, `expect_lufs`,
+  `allow_black`); flags override the file, the file overrides the
+  preset. `--no-allow-black` re-enables the black scan.
 
 ## [0.1.0] - 2026-12-14
 

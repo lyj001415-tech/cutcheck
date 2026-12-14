@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "clipverdict"
 version = "0.1.0"
-description = "Verify AI-generated (or any) videos before delivery: exact duration, size, fps, black frames, contact sheets, speech check."
+description = "Check AI-generated (or any) videos against a delivery spec before sending them out: duration, size, fps, black frames, loudness, batch folders, platform presets."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }

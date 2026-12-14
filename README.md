@@ -1,72 +1,138 @@
 # clipverdict
 
-Verify AI-generated (or any) videos **before delivery**: exact duration,
-resolution, frame rate, black frames, contact sheets, and an optional
-speech check — from the command line, with pass/fail exit codes you can
-wire into scripts and CI.
+I deliver short AI-generated clips, and for a long time I verified every
+one by hand before sending it out: is it really 8.0 seconds, is it really
+1280x720, did the generator sneak in a black first second or a voice I
+never asked for. Opening each clip in a player and squinting at it got
+old, so I wrote this. It checks a clip — or a whole folder of clips —
+against the spec I promised, and gives one PASS/FAIL verdict per file.
 
-## Why
-
-If you generate video with AI tools, you know the drill: you asked for
-8.0 seconds at 1280×720, the model handed back 10 seconds; the first
-second is black; a voice you never asked for is mumbling over the
-soundtrack. Checking every clip by eye in a player is slow and easy to
-get wrong.
-
-`clipverdict` distills a real video-production QA workflow into six
-small commands. The core is Python standard library only — all media
-work is delegated to `ffmpeg`/`ffprobe`, which you almost certainly
-already have.
+It's a small Python CLI. The core is standard library only; all the media
+work is done by `ffmpeg`/`ffprobe`, which you probably already have.
 
 ## Install
 
-Requires Python 3.10+ and `ffmpeg`/`ffprobe` on your `PATH`.
+Needs Python 3.10+ and `ffmpeg`/`ffprobe` on your `PATH`. It's not on
+PyPI yet, so install from a clone:
 
 ```sh
-pip install clipverdict
+git clone https://github.com/lyj001415-tech/clipverdict
+cd clipverdict
+pip install .
 ```
 
-Optional speech detection (pulls in
-[faster-whisper](https://github.com/SYSTRAN/faster-whisper)):
+There's one optional extra, for the speech check:
 
 ```sh
-pip install 'clipverdict[speech]'
+pip install '.[speech]'
 ```
 
-## Usage
+## Checking a clip before delivery
 
-### `check` — the one-shot delivery gate
-
-Spec assertions, black-frame scan, and (optionally) the speech check in a
-single command, ending in one verdict:
+`check` is the command I actually use day to day. It verifies the specs
+you give it, scans for black segments, and ends in a single verdict:
 
 ```sh
-clipverdict check clip.mp4 --expect-duration 8.0 --expect-size 1280x720 --expect-fps 24
+clipverdict check deliver/clip_a.mp4 --expect-duration 8 --expect-size 1280x720 --expect-fps 24 --expect-lufs -14
 ```
 
 ```
-file:     clip.mp4
+file:     deliver/clip_a.mp4
 duration: 8.000s
 size:     1280x720
 fps:      24
 [PASS] duration: expected 8.000s (±0.05s), got 8.000s
 [PASS] size: expected 1280x720, got 1280x720
-[PASS] fps: expected 24, got 24
+[PASS] fps: expected 24, got 24.0
 [PASS] black: no black segments
+[PASS] loudness: expected -14.0 LUFS (±1), got -14.0 LUFS
 verdict: PASS
 ```
 
-Any failure flips the verdict to `FAIL` and the exit code to `1`.
-`--allow-black` skips the black-frame scan (intentional fades),
-`--speech` adds the unintended-voice check (needs the `speech` extra;
-if you ask for it without the extra installed, the gate fails rather
-than silently passing), and `--json` gives machine-readable output
-including `"verdict"`.
+Exit code is 0 on PASS and 1 on FAIL (2 means you gave it a bad path or
+bad flags), so it drops into a shell script or CI step as-is. A few
+options worth knowing:
 
-### `probe` — specs + assertions
+- `--tolerance` — how far the duration may drift, in seconds (default 0.05)
+- `--allow-black` — skip the black scan, for clips with an intentional
+  fade to black
+- `--speech` — also fail if anyone is talking in the audio (needs the
+  `speech` extra; if you ask for it without the extra installed, the
+  check fails rather than quietly passing)
+- `--expect-lufs` / `--lufs-tolerance` — integrated loudness gate,
+  `-14` is what most platforms normalize to
+- `--json` — machine-readable output, including `"verdict"` and the list
+  of failure `"reasons"`
+
+### A whole folder at once
+
+Point `check` at a directory and it runs the same gate on every video in
+it (`.mp4`, `.mov`, `.mkv`, `.webm`), one line per file:
 
 ```sh
-clipverdict probe clip.mp4 --expect-duration 8.0 --expect-size 1280x720 --expect-fps 24
+clipverdict check deliver/ --expect-duration 8 --preset landscape-720
+```
+
+```
+PASS  clip_a.mp4
+FAIL  clip_b.mp4 — duration: expected 8.000s (±0.05s), got 10.000s
+FAIL  clip_c.mp4 — black: 1 segment(s) (0.000s-1.000s)
+summary: 1 passed, 2 failed (3 files)
+```
+
+That's the usual delivery-day picture: one clip came back 10 seconds
+instead of 8, another starts black. `--recursive` includes subfolders,
+`--json` gives a list of per-file results, and a file ffmpeg can't read
+fails its own line instead of aborting the batch. Exit code is 1 if
+anything failed.
+
+### Presets
+
+I got tired of typing resolutions, so the specs for the places I post to
+are built in. `--preset` works on both `check` and `probe`; any explicit
+flag overrides the preset value.
+
+| preset          | size      | max duration |
+| --------------- | --------- | ------------ |
+| `douyin`        | 1080x1920 | —            |
+| `shorts`        | 1080x1920 | 60s          |
+| `reels`         | 1080x1920 | 90s          |
+| `bilibili`      | 1920x1080 | —            |
+| `landscape-720` | 1280x720  | —            |
+| `landscape-1080`| 1920x1080 | —            |
+
+The table lives in one dict (`PRESETS` in `src/clipverdict/core.py`) if
+you want to change it. There's also a plain `--max-duration SECONDS`
+flag if you just want the length cap.
+
+### A config file per project
+
+If there's a `clipverdict.toml` in the current directory, `check` reads
+its defaults from there. I keep one in each project folder:
+
+```toml
+# clipverdict.toml
+duration = 8.0
+preset = "landscape-720"
+expect_lufs = -14.0
+```
+
+Then `clipverdict check deliver/` just works. Recognized keys are
+`duration`, `size`, `fps`, `preset`, `expect_lufs`, and `allow_black`.
+Command-line flags override the file, and the file overrides the preset.
+A typo'd key is an error, not silently ignored — checking against the
+wrong spec without noticing is exactly what this tool exists to prevent.
+(`--no-allow-black` turns the black scan back on if the file turned it
+off.)
+
+## The other commands
+
+### probe
+
+Just the specs, plus the same assertions if you pass them:
+
+```sh
+clipverdict probe clip.mp4 --expect-duration 8 --preset landscape-720
 ```
 
 ```
@@ -78,20 +144,32 @@ video:    h264
 audio:    aac
 [PASS] duration: expected 8.000s (±0.05s), got 8.000s
 [PASS] size: expected 1280x720, got 1280x720
-[PASS] fps: expected 24, got 24
 ```
 
-Exit code is `0` when every assertion passes, `1` when one fails, and
-`2` for usage/file errors — so it drops straight into shell scripts:
+### loudness
+
+Integrated loudness and true peak, measured with ffmpeg's `loudnorm`
+filter in analysis mode:
 
 ```sh
-clipverdict probe clip.mp4 --expect-duration 8.0 || echo "spec mismatch!"
+clipverdict loudness deliver/clip_a.mp4
 ```
 
-`--tolerance` sets the allowed duration deviation in seconds
-(default `0.05`). Add `--json` for machine-readable output.
+```
+file:       deliver/clip_a.mp4
+integrated: -14.0 LUFS
+true peak:  -4.8 dBTP
+range:      0.1 LU
+```
 
-### `frames` — stills and a contact sheet
+Works on audio-only files too. If there's no audio track it says so and
+exits 1. `--json` is supported.
+
+### frames
+
+Stills at the timestamps you care about, optionally tiled into one
+contact sheet. This is how I eyeball the start, middle, and end of a
+clip without opening a player:
 
 ```sh
 clipverdict frames clip.mp4 --at 1,3,5,7 --out frames/ --sheet
@@ -105,30 +183,30 @@ frames/frame_7s.jpg
 frames/contact_sheet.jpg
 ```
 
-Eyeball the start, middle, and end of a clip without opening a player —
-catch black intros, frozen frames, and subjects walking out of shot.
+### black
 
-### `black` — find black segments
-
-```sh
-clipverdict black clip.mp4
-```
-
-```
-1 black segment(s) in clip.mp4:
-  2.000s - 3.000s (duration 1.000s)
-```
-
-Uses ffmpeg's `blackdetect`. Tune with `--min-duration` (seconds) and
-`--threshold` (pixel blackness, 0..1). `--json` is supported.
-
-### `trim` — cut to an exact duration
-
-Generators love returning 10s when you asked for 8s. Trim with a
-re-encode (frame-accurate, audio kept) and verify the result:
+List the black segments, using ffmpeg's `blackdetect`:
 
 ```sh
-clipverdict trim clip.mp4 --duration 8.0 --out clip_8s.mp4
+clipverdict black deliver/clip_c.mp4
+```
+
+```
+1 black segment(s) in deliver/clip_c.mp4:
+  0.000s - 1.000s (duration 1.000s)
+```
+
+`--min-duration` and `--threshold` tune what counts as black;
+`--json` is supported.
+
+### trim
+
+Generators love returning 10s when you asked for 8s. This trims to an
+exact duration with a re-encode (frame-accurate, audio kept) and prints
+the verified result:
+
+```sh
+clipverdict trim clip.mp4 --duration 8 --out clip_8s.mp4
 ```
 
 ```
@@ -136,10 +214,11 @@ wrote clip_8s.mp4
 duration: 8.000s
 ```
 
-### `speech` — is anyone talking in this?
+### speech
 
 AI clips sometimes grow unintended voices. With the `speech` extra
-installed, transcribe the audio track and see:
+installed, this transcribes the audio track with faster-whisper and
+reports what it heard:
 
 ```sh
 clipverdict speech clip.mp4
@@ -149,27 +228,21 @@ clipverdict speech clip.mp4
 no speech detected in clip.mp4
 ```
 
-or, when there is:
+Without the extra it prints how to enable it and exits 0. `--model`
+picks the whisper model (default `small`).
 
-```
-speech detected in clip.mp4:
-  [0.42s - 2.10s] some words the model made up
-```
+## Things I might add
 
-Without the extra, the command prints how to enable it and exits `0` —
-it never crashes on the missing optional dependency. `--model` picks
-the faster-whisper model (default `small`).
+- A scene-cut list with timestamps
+- Checking a clip against its first-frame reference image
+- A GitHub Action wrapper, if anyone ends up wanting this in CI
 
-## Roadmap
-
-- Batch mode: check a whole directory against one spec, summary table
-- Loudness check (integrated LUFS / true peak) via ffmpeg `loudnorm`
-- Scene-cut list with timestamps
-- A GitHub Action wrapper for CI spec gates
+No promises on timing; I add things when my own workflow needs them.
 
 ## Contributing
 
-Issues and pull requests are welcome. To hack on clipverdict:
+Issues and pull requests are welcome, especially reports from people
+delivering to platforms I don't use. To hack on it:
 
 ```sh
 git clone https://github.com/lyj001415-tech/clipverdict
@@ -179,19 +252,23 @@ pip install -e .
 python -m unittest discover -s tests -v
 ```
 
-The test suite generates its own sample video with ffmpeg's lavfi
-sources, so no fixture files are needed. Please keep the core
-standard-library-only; new checks that need third-party packages belong
-behind optional extras like `speech`.
+The tests generate their own sample videos with ffmpeg's lavfi sources,
+so there are no fixture files to download. Please keep the core
+standard-library-only; anything needing a third-party package goes
+behind an optional extra like `speech`.
 
 ## 中文简介
 
-`clipverdict` 是一个命令行工具，用来在交付前检查 AI 生成（或任何）视频
-是否符合规格：时长是否精确、分辨率和帧率对不对、有没有黑帧、能不能
-一键抽帧拼成联系表、音频里有没有不该有的人声。核心只用 Python
-标准库，媒体处理交给 ffmpeg/ffprobe；断言通过/失败用退出码表示，
-方便接进脚本和 CI。用法见上方英文示例，`clipverdict <子命令> --help`
-可查看每个命令的参数。
+我平时交付 AI 生成的短视频，交付前总要逐条核对：时长是不是精确的
+8 秒、分辨率对不对、有没有黑帧、响度合不合平台要求、音频里有没有
+不该有的人声。clipverdict 就是把这套检查做成了命令行工具：
+`check` 一条命令给单个文件或整个文件夹一个 PASS/FAIL 判定，
+带抖音/Shorts/Reels/B站等平台预设，也能读项目目录里的
+`clipverdict.toml` 作为默认规格；另外还有 `probe`（看规格）、
+`loudness`（测 LUFS 响度）、`frames`（抽帧拼联系表）、
+`black`（找黑帧段）、`trim`（精确裁剪）、`speech`（查人声）。
+核心只用 Python 标准库，媒体处理交给 ffmpeg/ffprobe，
+退出码 0/1/2 方便接进脚本。每个子命令的 `--help` 有完整参数说明。
 
 ## License
 
