@@ -13,12 +13,15 @@ from pathlib import Path
 
 from . import __version__
 from .core import (
+    PRESETS,
     ClipverdictError,
+    assertion_detail,
     black_segments,
     check_assertions,
     check_speech,
     contact_sheet,
     extract_frames,
+    get_preset,
     parse_size,
     parse_timestamps,
     probe_file,
@@ -36,15 +39,35 @@ def _fmt_fps(value: float | None) -> str:
     return f"{value:g}" if abs(value - round(value)) < 0.001 else f"{value:.3f}"
 
 
+def _resolve_specs(args: argparse.Namespace) -> dict:
+    """Merge --preset defaults with explicit flags (explicit flags win).
+
+    An exact --expect-duration replaces a preset's max-duration cap: if you
+    said the clip must be 8s, also checking "at most 60s" adds nothing.
+    """
+    preset = get_preset(args.preset) if getattr(args, "preset", None) else {}
+    size = args.expect_size or preset.get("size")
+    max_duration = args.max_duration
+    if max_duration is None and args.expect_duration is None:
+        max_duration = preset.get("max_duration")
+    return {
+        "expect_duration": args.expect_duration,
+        "expect_size": parse_size(size) if size else None,
+        "expect_fps": args.expect_fps,
+        "max_duration": max_duration,
+    }
+
+
+def _print_assertions(assertions, tolerance: float) -> None:
+    for a in assertions:
+        mark = "PASS" if a.passed else "FAIL"
+        print(f"[{mark}] {a.name}: {assertion_detail(a, tolerance)}")
+
+
 def cmd_probe(args: argparse.Namespace) -> int:
     probe = probe_file(args.file)
-    expect_size = parse_size(args.expect_size) if args.expect_size else None
     assertions = check_assertions(
-        probe,
-        expect_duration=args.expect_duration,
-        expect_size=expect_size,
-        expect_fps=args.expect_fps,
-        tolerance=args.tolerance,
+        probe, tolerance=args.tolerance, **_resolve_specs(args)
     )
     ok = all(a.passed for a in assertions)
 
@@ -60,31 +83,15 @@ def cmd_probe(args: argparse.Namespace) -> int:
         print(f"fps:      {_fmt_fps(probe.fps)}")
         print(f"video:    {probe.video_codec or 'unknown'}")
         print(f"audio:    {probe.audio_codec or 'none'}")
-        for a in assertions:
-            mark = "PASS" if a.passed else "FAIL"
-            if a.name == "duration":
-                detail = (
-                    f"expected {_fmt_duration(a.expected)} "
-                    f"(±{args.tolerance:g}s), got {_fmt_duration(a.actual)}"
-                )
-            elif a.name == "fps":
-                detail = f"expected {_fmt_fps(a.expected)}, got {_fmt_fps(a.actual)}"
-            else:
-                detail = f"expected {a.expected}, got {a.actual}"
-            print(f"[{mark}] {a.name}: {detail}")
+        _print_assertions(assertions, args.tolerance)
     return 0 if ok else 1
 
 
 def cmd_check(args: argparse.Namespace) -> int:
     """One-shot delivery gate: spec assertions + black frames (+ speech)."""
     probe = probe_file(args.file)
-    expect_size = parse_size(args.expect_size) if args.expect_size else None
     assertions = check_assertions(
-        probe,
-        expect_duration=args.expect_duration,
-        expect_size=expect_size,
-        expect_fps=args.expect_fps,
-        tolerance=args.tolerance,
+        probe, tolerance=args.tolerance, **_resolve_specs(args)
     )
     segments = [] if args.allow_black else black_segments(
         args.file,
@@ -139,18 +146,7 @@ def cmd_check(args: argparse.Namespace) -> int:
         print(f"duration: {_fmt_duration(probe.duration)}")
         print(f"size:     {probe.size or 'unknown'}")
         print(f"fps:      {_fmt_fps(probe.fps)}")
-        for a in assertions:
-            mark = "PASS" if a.passed else "FAIL"
-            if a.name == "duration":
-                detail = (
-                    f"expected {_fmt_duration(a.expected)} "
-                    f"(±{args.tolerance:g}s), got {_fmt_duration(a.actual)}"
-                )
-            elif a.name == "fps":
-                detail = f"expected {_fmt_fps(a.expected)}, got {_fmt_fps(a.actual)}"
-            else:
-                detail = f"expected {a.expected}, got {a.actual}"
-            print(f"[{mark}] {a.name}: {detail}")
+        _print_assertions(assertions, args.tolerance)
         if args.allow_black:
             print("[SKIP] black: not checked (--allow-black)")
         elif segments:
@@ -259,6 +255,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--expect-size", metavar="WIDTHxHEIGHT", help="e.g. 1280x720")
     p.add_argument("--expect-fps", type=float, metavar="FPS")
     p.add_argument(
+        "--preset",
+        choices=sorted(PRESETS),
+        metavar="NAME",
+        help="platform spec bundle (see README); explicit flags override it",
+    )
+    p.add_argument(
+        "--max-duration", type=float, metavar="SECONDS",
+        help="fail if the clip is longer than this",
+    )
+    p.add_argument(
         "--tolerance",
         type=float,
         default=0.05,
@@ -277,6 +283,16 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--expect-duration", type=float, metavar="SECONDS")
     p.add_argument("--expect-size", metavar="WIDTHxHEIGHT", help="e.g. 1280x720")
     p.add_argument("--expect-fps", type=float, metavar="FPS")
+    p.add_argument(
+        "--preset",
+        choices=sorted(PRESETS),
+        metavar="NAME",
+        help="platform spec bundle (see README); explicit flags override it",
+    )
+    p.add_argument(
+        "--max-duration", type=float, metavar="SECONDS",
+        help="fail if the clip is longer than this",
+    )
     p.add_argument(
         "--tolerance",
         type=float,

@@ -147,6 +147,29 @@ def probe_file(path: str | Path) -> ProbeResult:
     )
 
 
+# Delivery specs for the places I actually post to. ``size`` is an exact
+# resolution expectation; ``max_duration`` (seconds) is only set where the
+# platform itself caps clip length. Edit freely -- this is the whole table.
+PRESETS: dict[str, dict] = {
+    "douyin": {"size": "1080x1920"},
+    "shorts": {"size": "1080x1920", "max_duration": 60},
+    "reels": {"size": "1080x1920", "max_duration": 90},
+    "bilibili": {"size": "1920x1080"},
+    "landscape-720": {"size": "1280x720"},
+    "landscape-1080": {"size": "1920x1080"},
+}
+
+
+def get_preset(name: str) -> dict:
+    try:
+        return PRESETS[name]
+    except KeyError:
+        known = ", ".join(sorted(PRESETS))
+        raise ClipverdictError(
+            f"unknown preset {name!r}; available presets: {known}"
+        ) from None
+
+
 @dataclass
 class Assertion:
     name: str
@@ -169,6 +192,7 @@ def check_assertions(
     expect_size: str | None = None,
     expect_fps: float | None = None,
     tolerance: float = 0.05,
+    max_duration: float | None = None,
 ) -> list[Assertion]:
     """Evaluate spec assertions against a probe result."""
     assertions: list[Assertion] = []
@@ -179,6 +203,10 @@ def check_assertions(
             and abs(probe.duration - expect_duration) <= tolerance
         )
         assertions.append(Assertion("duration", expect_duration, actual, passed))
+    if max_duration is not None:
+        actual = None if probe.duration is None else round(probe.duration, 3)
+        passed = probe.duration is not None and probe.duration <= max_duration
+        assertions.append(Assertion("max_duration", max_duration, actual, passed))
     if expect_size is not None:
         assertions.append(
             Assertion("size", expect_size, probe.size, probe.size == expect_size)
@@ -188,6 +216,20 @@ def check_assertions(
         passed = probe.fps is not None and abs(probe.fps - expect_fps) <= 0.01
         assertions.append(Assertion("fps", expect_fps, actual, passed))
     return assertions
+
+
+def assertion_detail(assertion: Assertion, tolerance: float = 0.05) -> str:
+    """One-line human explanation, e.g. for FAIL reasons in batch output."""
+    a = assertion
+    if a.name == "duration":
+        got = "unknown" if a.actual is None else f"{a.actual:.3f}s"
+        return f"expected {a.expected:.3f}s (±{tolerance:g}s), got {got}"
+    if a.name == "max_duration":
+        got = "unknown" if a.actual is None else f"{a.actual:.3f}s"
+        return f"expected at most {a.expected:g}s, got {got}"
+    if a.name == "fps":
+        return f"expected {a.expected:g}, got {a.actual}"
+    return f"expected {a.expected}, got {a.actual}"
 
 
 def parse_size(text: str) -> str:

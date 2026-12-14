@@ -160,6 +160,45 @@ class ClipverdictTestCase(unittest.TestCase):
         self.assertTrue(payload["black_checked"])
         self.assertEqual(len(payload["black_segments"]), 1)
 
+    # -- presets ----------------------------------------------------------
+
+    def test_preset_landscape_720_matches_sample(self):
+        proc = run_cli(
+            "probe", str(self.sample), "--preset", "landscape-720"
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] size: expected 1280x720", proc.stdout)
+
+    def test_preset_douyin_fails_on_landscape_sample(self):
+        proc = run_cli("probe", str(self.sample), "--preset", "douyin")
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[FAIL] size: expected 1080x1920, got 1280x720",
+                      proc.stdout)
+
+    def test_explicit_size_overrides_preset(self):
+        proc = run_cli(
+            "probe", str(self.sample),
+            "--preset", "douyin", "--expect-size", "1280x720",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] size", proc.stdout)
+
+    def test_preset_max_duration(self):
+        # shorts caps at 60s; the 5s sample is fine once size is overridden.
+        proc = run_cli(
+            "probe", str(self.sample),
+            "--preset", "shorts", "--expect-size", "1280x720",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] max_duration: expected at most 60s",
+                      proc.stdout)
+        # An explicit tighter cap fails.
+        proc = run_cli(
+            "probe", str(self.sample), "--max-duration", "4"
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[FAIL] max_duration", proc.stdout)
+
     # -- black ----------------------------------------------------------
 
     def test_black_finds_segment(self):
