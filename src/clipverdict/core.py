@@ -12,6 +12,7 @@ import math
 import re
 import shutil
 import subprocess
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -712,3 +713,70 @@ def measure_loudness(path: str | Path) -> LoudnessResult:
         raise ClipverdictError(
             f"could not parse loudnorm output for {p}: {exc}"
         ) from exc
+
+
+CONFIG_FILENAME = "clipverdict.toml"
+
+# Keys check will read from clipverdict.toml, with the type each must have.
+_CONFIG_KEYS = {
+    "duration": "a number of seconds",
+    "size": 'a string like "1280x720"',
+    "fps": "a number",
+    "preset": "a preset name",
+    "expect_lufs": "a number",
+    "allow_black": "true or false",
+}
+
+
+def load_config(directory: str | Path | None = None) -> dict:
+    """Defaults for ``check`` from ``clipverdict.toml`` in ``directory``.
+
+    The current directory is used when ``directory`` is None. A missing
+    file is fine (returns {}); a malformed one, an unknown key, or a
+    wrong-typed value is an error, because silently ignoring a typo'd
+    key would make the gate check the wrong thing.
+    """
+    path = Path(directory or Path.cwd()) / CONFIG_FILENAME
+    if not path.is_file():
+        return {}
+    try:
+        with path.open("rb") as fh:
+            raw = tomllib.load(fh)
+    except tomllib.TOMLDecodeError as exc:
+        raise ClipverdictError(f"could not parse {path}: {exc}") from exc
+
+    unknown = sorted(set(raw) - set(_CONFIG_KEYS))
+    if unknown:
+        known = ", ".join(sorted(_CONFIG_KEYS))
+        raise ClipverdictError(
+            f"{path}: unknown key(s) {', '.join(unknown)}; known keys: {known}"
+        )
+
+    config: dict = {}
+    for key, value in raw.items():
+        if key in ("duration", "fps", "expect_lufs"):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise ClipverdictError(
+                    f"{path}: {key} must be {_CONFIG_KEYS[key]}, got {value!r}"
+                )
+            config[key] = float(value)
+        elif key == "size":
+            if not isinstance(value, str):
+                raise ClipverdictError(
+                    f"{path}: size must be {_CONFIG_KEYS[key]}, got {value!r}"
+                )
+            config[key] = parse_size(value)
+        elif key == "preset":
+            if not isinstance(value, str):
+                raise ClipverdictError(
+                    f"{path}: preset must be {_CONFIG_KEYS[key]}, got {value!r}"
+                )
+            get_preset(value)  # raises with the list of known presets
+            config[key] = value
+        elif key == "allow_black":
+            if not isinstance(value, bool):
+                raise ClipverdictError(
+                    f"{path}: allow_black must be true or false, got {value!r}"
+                )
+            config[key] = value
+    return config

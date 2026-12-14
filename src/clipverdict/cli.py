@@ -24,6 +24,7 @@ from .core import (
     extract_frames,
     find_videos,
     get_preset,
+    load_config,
     measure_loudness,
     parse_size,
     parse_timestamps,
@@ -43,21 +44,31 @@ def _fmt_fps(value: float | None) -> str:
     return f"{value:g}" if abs(value - round(value)) < 0.001 else f"{value:.3f}"
 
 
-def _resolve_specs(args: argparse.Namespace) -> dict:
-    """Merge --preset defaults with explicit flags (explicit flags win).
+def _resolve_specs(
+    args: argparse.Namespace, config: dict | None = None
+) -> dict:
+    """Merge preset/config defaults with explicit flags (flags win).
 
-    An exact --expect-duration replaces a preset's max-duration cap: if you
-    said the clip must be 8s, also checking "at most 60s" adds nothing.
+    Precedence, highest first: CLI flag, clipverdict.toml, --preset.
+    An exact expected duration replaces a preset's max-duration cap: if
+    you said the clip must be 8s, also checking "at most 60s" adds
+    nothing.
     """
-    preset = get_preset(args.preset) if getattr(args, "preset", None) else {}
-    size = args.expect_size or preset.get("size")
+    config = config or {}
+    preset_name = getattr(args, "preset", None) or config.get("preset")
+    preset = get_preset(preset_name) if preset_name else {}
+    duration = args.expect_duration
+    if duration is None:
+        duration = config.get("duration")
+    size = args.expect_size or config.get("size") or preset.get("size")
+    fps = args.expect_fps if args.expect_fps is not None else config.get("fps")
     max_duration = args.max_duration
-    if max_duration is None and args.expect_duration is None:
+    if max_duration is None and duration is None:
         max_duration = preset.get("max_duration")
     return {
-        "expect_duration": args.expect_duration,
+        "expect_duration": duration,
         "expect_size": parse_size(size) if size else None,
-        "expect_fps": args.expect_fps,
+        "expect_fps": fps,
         "max_duration": max_duration,
     }
 
@@ -91,16 +102,22 @@ def cmd_probe(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
-def _check_kwargs(args: argparse.Namespace) -> dict:
+def _check_kwargs(args: argparse.Namespace, config: dict) -> dict:
+    allow_black = args.allow_black
+    if allow_black is None:
+        allow_black = config.get("allow_black", False)
+    expect_lufs = args.expect_lufs
+    if expect_lufs is None:
+        expect_lufs = config.get("expect_lufs")
     return {
-        **_resolve_specs(args),
+        **_resolve_specs(args, config),
         "tolerance": args.tolerance,
-        "allow_black": args.allow_black,
+        "allow_black": allow_black,
         "black_min_duration": args.black_min_duration,
         "black_threshold": args.black_threshold,
         "speech": args.speech,
         "model": args.model,
-        "expect_lufs": args.expect_lufs,
+        "expect_lufs": expect_lufs,
         "lufs_tolerance": args.lufs_tolerance,
     }
 
@@ -113,7 +130,7 @@ def _print_check_result(result, args: argparse.Namespace) -> None:
     print(f"fps:      {_fmt_fps(probe.fps)}")
     _print_assertions(result.assertions, args.tolerance)
     if not result.black_checked:
-        print("[SKIP] black: not checked (--allow-black)")
+        print("[SKIP] black: not checked")
     elif result.black_segments:
         spans = ", ".join(
             f"{seg.start:.3f}s-{seg.end:.3f}s" for seg in result.black_segments
@@ -137,14 +154,15 @@ def _print_check_result(result, args: argparse.Namespace) -> None:
 
 def cmd_check(args: argparse.Namespace) -> int:
     """One-shot delivery gate for a file, or every video in a directory."""
+    config = load_config()
     target = Path(args.file)
     if target.is_dir():
-        return _cmd_check_batch(args, target)
+        return _cmd_check_batch(args, target, config)
     if args.recursive:
         raise ClipverdictError(
             "--recursive only applies when checking a directory"
         )
-    result = run_check(args.file, **_check_kwargs(args))
+    result = run_check(args.file, **_check_kwargs(args, config))
     if args.json:
         print(json.dumps(result.to_dict(), indent=2))
     else:
@@ -152,7 +170,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     return 0 if result.ok else 1
 
 
-def _cmd_check_batch(args: argparse.Namespace, directory: Path) -> int:
+def _cmd_check_batch(
+    args: argparse.Namespace, directory: Path, config: dict
+) -> int:
     files = find_videos(directory, recursive=args.recursive)
     if not files:
         raise ClipverdictError(
@@ -165,7 +185,7 @@ def _cmd_check_batch(args: argparse.Namespace, directory: Path) -> int:
     for path in files:
         label = str(path.relative_to(directory))
         try:
-            result = run_check(path, **_check_kwargs(args))
+            result = run_check(path, **_check_kwargs(args, config))
         except ClipverdictError as exc:
             # One unreadable file shouldn't sink the whole batch.
             entries.append({
@@ -351,8 +371,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--allow-black",
-        action="store_true",
-        help="skip the black-frame check (e.g. intentional fade to black)",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="skip the black-frame check (e.g. intentional fade to black); "
+        "--no-allow-black forces the check back on",
     )
     p.add_argument(
         "--black-min-duration",

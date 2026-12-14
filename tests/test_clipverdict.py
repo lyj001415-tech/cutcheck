@@ -26,7 +26,7 @@ from clipverdict.core import (  # noqa: E402
 )
 
 
-def run_cli(*args: str) -> subprocess.CompletedProcess:
+def run_cli(*args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC_DIR) + os.pathsep + env.get("PYTHONPATH", "")
     return subprocess.run(
@@ -34,6 +34,7 @@ def run_cli(*args: str) -> subprocess.CompletedProcess:
         capture_output=True,
         text=True,
         env=env,
+        cwd=cwd,
     )
 
 
@@ -359,6 +360,60 @@ class ClipverdictTestCase(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 1)
         self.assertIn("loudness: no audio stream", proc.stdout)
+
+    # -- config file ------------------------------------------------------
+
+    def _config_dir(self, name: str, toml: str) -> Path:
+        d = self.dir / name
+        d.mkdir(exist_ok=True)
+        (d / "clipverdict.toml").write_text(toml)
+        return d
+
+    def test_config_provides_defaults(self):
+        # No flags at all: duration/size/allow_black come from the file.
+        # (The sample would fail on its black segment without allow_black.)
+        d = self._config_dir(
+            "cfg-defaults",
+            'duration = 5.0\nsize = "1280x720"\nallow_black = true\n',
+        )
+        proc = run_cli("check", str(self.sample), cwd=d)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] duration", proc.stdout)
+        self.assertIn("[SKIP] black", proc.stdout)
+        self.assertIn("verdict: PASS", proc.stdout)
+
+    def test_cli_flag_overrides_config(self):
+        d = self._config_dir(
+            "cfg-override", "duration = 5.0\nallow_black = true\n"
+        )
+        proc = run_cli(
+            "check", str(self.sample),
+            "--expect-duration", "8.0", cwd=d,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[FAIL] duration: expected 8.000s", proc.stdout)
+        # And --no-allow-black turns the black check back on.
+        proc = run_cli("check", str(self.sample), "--no-allow-black", cwd=d)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("[FAIL] black", proc.stdout)
+
+    def test_config_preset_and_lufs(self):
+        d = self._config_dir(
+            "cfg-preset",
+            'preset = "landscape-720"\n'
+            "allow_black = true\n"
+            "expect_lufs = -22.0\n",
+        )
+        proc = run_cli("check", str(self.sample), cwd=d)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] size", proc.stdout)
+        self.assertIn("[PASS] loudness", proc.stdout)
+
+    def test_config_unknown_key_is_an_error(self):
+        d = self._config_dir("cfg-typo", "duraton = 5.0\n")
+        proc = run_cli("check", str(self.sample), cwd=d)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("unknown key", proc.stderr)
 
     # -- black ----------------------------------------------------------
 
