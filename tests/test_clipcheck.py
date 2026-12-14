@@ -1,4 +1,4 @@
-"""End-to-end tests for clipcheck.
+"""End-to-end tests for clipverdict.
 
 A synthetic sample video is generated once with ffmpeg's lavfi sources:
 2s of testsrc2, 1s of pure black, 2s of testsrc2 (1280x720 @ 24fps),
@@ -19,14 +19,14 @@ from pathlib import Path
 SRC_DIR = Path(__file__).resolve().parent.parent / "src"
 sys.path.insert(0, str(SRC_DIR))
 
-from clipcheck.core import black_segments, probe_file  # noqa: E402
+from clipverdict.core import black_segments, probe_file  # noqa: E402
 
 
 def run_cli(*args: str) -> subprocess.CompletedProcess:
     env = dict(os.environ)
     env["PYTHONPATH"] = str(SRC_DIR) + os.pathsep + env.get("PYTHONPATH", "")
     return subprocess.run(
-        [sys.executable, "-m", "clipcheck", *args],
+        [sys.executable, "-m", "clipverdict", *args],
         capture_output=True,
         text=True,
         env=env,
@@ -35,7 +35,7 @@ def run_cli(*args: str) -> subprocess.CompletedProcess:
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),
                      "ffmpeg/ffprobe required")
-class ClipcheckTestCase(unittest.TestCase):
+class ClipverdictTestCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
@@ -215,7 +215,7 @@ class ClipcheckTestCase(unittest.TestCase):
     def test_speech_without_optional_dep(self):
         proc = run_cli("speech", str(self.sample))
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn("clipcheck[speech]", proc.stdout)
+        self.assertIn("clipverdict[speech]", proc.stdout)
 
 
 if __name__ == "__main__":

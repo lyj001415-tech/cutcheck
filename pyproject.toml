@@ -3,7 +3,7 @@ requires = ["setuptools>=61"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "clipcheck"
+name = "clipverdict"
 version = "0.1.0"
 description = "Verify AI-generated (or any) videos before delivery: exact duration, size, fps, black frames, contact sheets, speech check."
 readme = "README.md"
@@ -23,10 +23,10 @@ classifiers = [
 speech = ["faster-whisper"]
 
 [project.scripts]
-clipcheck = "clipcheck.cli:main"
+clipverdict = "clipverdict.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/lyj001415-tech/clipcheck"
+Homepage = "https://github.com/lyj001415-tech/clipverdict"
 
 [tool.setuptools.packages.find]
 where = ["src"]

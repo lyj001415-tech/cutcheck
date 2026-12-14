@@ -1,4 +1,4 @@
-"""Core probing/checking logic for clipcheck.
+"""Core probing/checking logic for clipverdict.
 
 Everything here is standard-library only; media inspection and processing
 are delegated to the ``ffprobe``/``ffmpeg`` command-line tools, which must
@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-class ClipcheckError(Exception):
+class ClipverdictError(Exception):
     """A user-facing error (missing file, bad media, missing ffmpeg...).
 
     The CLI turns these into exit code 2.
@@ -26,8 +26,8 @@ class ClipcheckError(Exception):
 def _require_tool(name: str) -> str:
     path = shutil.which(name)
     if path is None:
-        raise ClipcheckError(
-            f"{name} not found on PATH. clipcheck needs ffmpeg/ffprobe installed "
+        raise ClipverdictError(
+            f"{name} not found on PATH. clipverdict needs ffmpeg/ffprobe installed "
             "(https://ffmpeg.org/download.html)."
         )
     return path
@@ -40,9 +40,9 @@ def _run(cmd: list[str]) -> subprocess.CompletedProcess:
 def _check_input_file(path: str | Path) -> Path:
     p = Path(path)
     if not p.exists():
-        raise ClipcheckError(f"file not found: {p}")
+        raise ClipverdictError(f"file not found: {p}")
     if not p.is_file():
-        raise ClipcheckError(f"not a file: {p}")
+        raise ClipverdictError(f"not a file: {p}")
     return p
 
 
@@ -111,19 +111,19 @@ def probe_file(path: str | Path) -> ProbeResult:
     )
     if proc.returncode != 0:
         detail = proc.stderr.strip().splitlines()
-        raise ClipcheckError(
+        raise ClipverdictError(
             f"ffprobe could not read {p}" + (f": {detail[-1]}" if detail else "")
         )
     try:
         data = json.loads(proc.stdout)
     except json.JSONDecodeError as exc:  # pragma: no cover - ffprobe is reliable
-        raise ClipcheckError(f"could not parse ffprobe output for {p}: {exc}") from exc
+        raise ClipverdictError(f"could not parse ffprobe output for {p}: {exc}") from exc
 
     streams = data.get("streams", [])
     video = next((s for s in streams if s.get("codec_type") == "video"), None)
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     if video is None:
-        raise ClipcheckError(f"no video stream found in {p}")
+        raise ClipverdictError(f"no video stream found in {p}")
 
     duration = None
     fmt_duration = data.get("format", {}).get("duration")
@@ -194,7 +194,7 @@ def parse_size(text: str) -> str:
     """Validate/normalize a ``WIDTHxHEIGHT`` string, e.g. ``1280x720``."""
     m = re.fullmatch(r"(\d+)[xX](\d+)", text.strip())
     if not m:
-        raise ClipcheckError(f"invalid size {text!r}; expected e.g. 1280x720")
+        raise ClipverdictError(f"invalid size {text!r}; expected e.g. 1280x720")
     return f"{int(m.group(1))}x{int(m.group(2))}"
 
 
@@ -208,12 +208,12 @@ def parse_timestamps(text: str) -> list[float]:
         try:
             value = float(part)
         except ValueError:
-            raise ClipcheckError(f"invalid timestamp: {part!r}") from None
+            raise ClipverdictError(f"invalid timestamp: {part!r}") from None
         if value < 0:
-            raise ClipcheckError(f"timestamp must be >= 0: {part!r}")
+            raise ClipverdictError(f"timestamp must be >= 0: {part!r}")
         values.append(value)
     if not values:
-        raise ClipcheckError("no timestamps given")
+        raise ClipverdictError("no timestamps given")
     return values
 
 
@@ -240,7 +240,7 @@ def extract_frames(
             ]
         )
         if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
-            raise ClipcheckError(
+            raise ClipverdictError(
                 f"could not extract frame at {ts:g}s from {p} "
                 "(is the timestamp past the end of the video?)"
             )
@@ -251,7 +251,7 @@ def extract_frames(
 def contact_sheet(frames: list[Path], dest: str | Path) -> Path:
     """Tile extracted frames into a single contact-sheet JPEG."""
     if not frames:
-        raise ClipcheckError("no frames to build a contact sheet from")
+        raise ClipverdictError("no frames to build a contact sheet from")
     ffmpeg = _require_tool("ffmpeg")
     dest = Path(dest)
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -283,7 +283,7 @@ def contact_sheet(frames: list[Path], dest: str | Path) -> Path:
         list_path.unlink(missing_ok=True)
     if proc.returncode != 0 or not dest.exists() or dest.stat().st_size == 0:
         detail = proc.stderr.strip().splitlines()
-        raise ClipcheckError(
+        raise ClipverdictError(
             "could not build contact sheet"
             + (f": {detail[-1]}" if detail else "")
         )
@@ -327,7 +327,7 @@ def black_segments(
     )
     if proc.returncode != 0:
         detail = proc.stderr.strip().splitlines()
-        raise ClipcheckError(
+        raise ClipverdictError(
             f"ffmpeg could not scan {p}" + (f": {detail[-1]}" if detail else "")
         )
     segments = [
@@ -346,9 +346,9 @@ def trim_video(path: str | Path, duration: float, out_path: str | Path) -> Probe
     p = _check_input_file(path)
     out = Path(out_path)
     if out.resolve() == p.resolve():
-        raise ClipcheckError("output path must differ from the input file")
+        raise ClipverdictError("output path must differ from the input file")
     if duration <= 0:
-        raise ClipcheckError("duration must be > 0")
+        raise ClipverdictError("duration must be > 0")
     ffmpeg = _require_tool("ffmpeg")
 
     source = probe_file(p)
@@ -368,7 +368,7 @@ def trim_video(path: str | Path, duration: float, out_path: str | Path) -> Probe
     proc = _run(cmd)
     if proc.returncode != 0 or not out.exists():
         detail = proc.stderr.strip().splitlines()
-        raise ClipcheckError(
+        raise ClipverdictError(
             f"ffmpeg could not trim {p}" + (f": {detail[-1]}" if detail else "")
         )
     return probe_file(out)

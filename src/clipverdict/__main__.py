@@ -1,4 +1,4 @@
-"""Allow ``python -m clipcheck``."""
+"""Allow ``python -m clipverdict``."""
 
 import sys
 

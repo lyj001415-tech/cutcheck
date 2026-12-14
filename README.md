@@ -1,4 +1,4 @@
-# clipcheck
+# clipverdict
 
 Verify AI-generated (or any) videos **before delivery**: exact duration,
 resolution, frame rate, black frames, contact sheets, and an optional
@@ -13,7 +13,7 @@ second is black; a voice you never asked for is mumbling over the
 soundtrack. Checking every clip by eye in a player is slow and easy to
 get wrong.
 
-`clipcheck` distills a real video-production QA workflow into six
+`clipverdict` distills a real video-production QA workflow into six
 small commands. The core is Python standard library only — all media
 work is delegated to `ffmpeg`/`ffprobe`, which you almost certainly
 already have.
@@ -23,14 +23,14 @@ already have.
 Requires Python 3.10+ and `ffmpeg`/`ffprobe` on your `PATH`.
 
 ```sh
-pip install clipcheck
+pip install clipverdict
 ```
 
 Optional speech detection (pulls in
 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)):
 
 ```sh
-pip install 'clipcheck[speech]'
+pip install 'clipverdict[speech]'
 ```
 
 ## Usage
@@ -41,7 +41,7 @@ Spec assertions, black-frame scan, and (optionally) the speech check in a
 single command, ending in one verdict:
 
 ```sh
-clipcheck check clip.mp4 --expect-duration 8.0 --expect-size 1280x720 --expect-fps 24
+clipverdict check clip.mp4 --expect-duration 8.0 --expect-size 1280x720 --expect-fps 24
 ```
 
 ```
@@ -66,7 +66,7 @@ including `"verdict"`.
 ### `probe` — specs + assertions
 
 ```sh
-clipcheck probe clip.mp4 --expect-duration 8.0 --expect-size 1280x720 --expect-fps 24
+clipverdict probe clip.mp4 --expect-duration 8.0 --expect-size 1280x720 --expect-fps 24
 ```
 
 ```
@@ -85,7 +85,7 @@ Exit code is `0` when every assertion passes, `1` when one fails, and
 `2` for usage/file errors — so it drops straight into shell scripts:
 
 ```sh
-clipcheck probe clip.mp4 --expect-duration 8.0 || echo "spec mismatch!"
+clipverdict probe clip.mp4 --expect-duration 8.0 || echo "spec mismatch!"
 ```
 
 `--tolerance` sets the allowed duration deviation in seconds
@@ -94,7 +94,7 @@ clipcheck probe clip.mp4 --expect-duration 8.0 || echo "spec mismatch!"
 ### `frames` — stills and a contact sheet
 
 ```sh
-clipcheck frames clip.mp4 --at 1,3,5,7 --out frames/ --sheet
+clipverdict frames clip.mp4 --at 1,3,5,7 --out frames/ --sheet
 ```
 
 ```
@@ -111,7 +111,7 @@ catch black intros, frozen frames, and subjects walking out of shot.
 ### `black` — find black segments
 
 ```sh
-clipcheck black clip.mp4
+clipverdict black clip.mp4
 ```
 
 ```
@@ -128,7 +128,7 @@ Generators love returning 10s when you asked for 8s. Trim with a
 re-encode (frame-accurate, audio kept) and verify the result:
 
 ```sh
-clipcheck trim clip.mp4 --duration 8.0 --out clip_8s.mp4
+clipverdict trim clip.mp4 --duration 8.0 --out clip_8s.mp4
 ```
 
 ```
@@ -142,7 +142,7 @@ AI clips sometimes grow unintended voices. With the `speech` extra
 installed, transcribe the audio track and see:
 
 ```sh
-clipcheck speech clip.mp4
+clipverdict speech clip.mp4
 ```
 
 ```
@@ -169,11 +169,11 @@ the faster-whisper model (default `small`).
 
 ## Contributing
 
-Issues and pull requests are welcome. To hack on clipcheck:
+Issues and pull requests are welcome. To hack on clipverdict:
 
 ```sh
-git clone https://github.com/lyj001415-tech/clipcheck
-cd clipcheck
+git clone https://github.com/lyj001415-tech/clipverdict
+cd clipverdict
 python -m venv .venv && source .venv/bin/activate
 pip install -e .
 python -m unittest discover -s tests -v
@@ -186,11 +186,11 @@ behind optional extras like `speech`.
 
 ## 中文简介
 
-`clipcheck` 是一个命令行工具，用来在交付前检查 AI 生成（或任何）视频
+`clipverdict` 是一个命令行工具，用来在交付前检查 AI 生成（或任何）视频
 是否符合规格：时长是否精确、分辨率和帧率对不对、有没有黑帧、能不能
 一键抽帧拼成联系表、音频里有没有不该有的人声。核心只用 Python
 标准库，媒体处理交给 ffmpeg/ffprobe；断言通过/失败用退出码表示，
-方便接进脚本和 CI。用法见上方英文示例，`clipcheck <子命令> --help`
+方便接进脚本和 CI。用法见上方英文示例，`clipverdict <子命令> --help`
 可查看每个命令的参数。
 
 ## License

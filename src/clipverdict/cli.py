@@ -1,4 +1,4 @@
-"""Command-line interface for clipcheck.
+"""Command-line interface for clipverdict.
 
 Exit codes: 0 = success / all assertions pass, 1 = an assertion failed,
 2 = usage or file error.
@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import __version__
 from .core import (
-    ClipcheckError,
+    ClipverdictError,
     black_segments,
     check_assertions,
     check_speech,
@@ -104,7 +104,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             speech_ok = False
             speech_detail = (
                 "speech check requested but faster-whisper is not installed; "
-                "enable it with: pip install 'clipcheck[speech]'"
+                "enable it with: pip install 'clipverdict[speech]'"
             )
         elif not result.has_audio:
             speech_ok = True
@@ -227,7 +227,7 @@ def cmd_speech(args: argparse.Namespace) -> int:
     if not result.available:
         print(
             "speech check is not enabled: faster-whisper is not installed.\n"
-            "Enable it with:  pip install 'clipcheck[speech]'"
+            "Enable it with:  pip install 'clipverdict[speech]'"
         )
         return 0
     if not result.has_audio:
@@ -245,11 +245,11 @@ def cmd_speech(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="clipcheck",
+        prog="clipverdict",
         description="Verify AI-generated (or any) videos before delivery.",
     )
     parser.add_argument(
-        "--version", action="version", version=f"clipcheck {__version__}"
+        "--version", action="version", version=f"clipverdict {__version__}"
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -306,7 +306,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--speech",
         action="store_true",
-        help="also fail if speech is detected (needs clipcheck[speech])",
+        help="also fail if speech is detected (needs clipverdict[speech])",
     )
     p.add_argument(
         "--model",
@@ -358,7 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_trim)
 
     p = sub.add_parser(
-        "speech", help="check for speech in the audio (needs clipcheck[speech])"
+        "speech", help="check for speech in the audio (needs clipverdict[speech])"
     )
     p.add_argument("file")
     p.add_argument(
@@ -376,7 +376,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except ClipcheckError as exc:
+    except ClipverdictError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

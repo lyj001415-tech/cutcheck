@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to clipcheck are documented here.
+All notable changes to clipverdict are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and the project uses [Semantic Versioning](https://semver.org/).
 
@@ -8,7 +8,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `clipcheck check` — one-shot delivery gate combining the spec
+- `clipverdict check` — one-shot delivery gate combining the spec
   assertions, black-frame scan, and optional `--speech` check into a
   single PASS/FAIL verdict (exit 0/1), with `--allow-black` and
   `--json` support. Requesting `--speech` without the extra installed
@@ -18,16 +18,16 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- `clipcheck probe` — duration, resolution, fps, and codecs via ffprobe,
+- `clipverdict probe` — duration, resolution, fps, and codecs via ffprobe,
   with `--expect-duration` / `--expect-size` / `--expect-fps` assertions,
   `--tolerance`, `--json`, and 0/1/2 exit codes.
-- `clipcheck frames` — extract JPEG stills at given timestamps, with an
+- `clipverdict frames` — extract JPEG stills at given timestamps, with an
   optional `--sheet` contact sheet.
-- `clipcheck black` — list black segments via ffmpeg `blackdetect`,
+- `clipverdict black` — list black segments via ffmpeg `blackdetect`,
   with `--min-duration`, `--threshold`, and `--json`.
-- `clipcheck trim` — re-encode trim to an exact duration, audio kept,
+- `clipverdict trim` — re-encode trim to an exact duration, audio kept,
   result verified and printed.
-- `clipcheck speech` — optional faster-whisper transcription check
-  (`pip install 'clipcheck[speech]'`); degrades gracefully without it.
+- `clipverdict speech` — optional faster-whisper transcription check
+  (`pip install 'clipverdict[speech]'`); degrades gracefully without it.
 - Test suite (stdlib `unittest`) that generates its own sample video
   with ffmpeg lavfi sources.
