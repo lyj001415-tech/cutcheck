@@ -8,13 +8,13 @@ version = "0.1.0"
 description = "Check AI-generated (or any) videos against a delivery spec before sending them out: duration, size, fps, black frames, loudness, batch folders, platform presets."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "lyj001415-tech" }]
 keywords = ["video", "ffmpeg", "qa", "ai-video", "cli"]
 classifiers = [
     "Environment :: Console",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Video",
 ]
