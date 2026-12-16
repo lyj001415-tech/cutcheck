@@ -8,6 +8,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `check --first-frame IMAGE` — fail unless the clip's first frame
+  matches the reference image (ffmpeg SSIM, `--first-frame-min-ssim`,
+  default 0.90), for image-to-video deliveries where the generator
+  redraws frame one. Single file only, not batch mode.
+
 - `cutcheck check` — one-shot delivery gate combining the spec
   assertions, black-frame scan, and optional `--speech` check into a
   single PASS/FAIL verdict (exit 0/1), with `--allow-black` and

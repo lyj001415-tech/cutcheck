@@ -484,6 +484,47 @@ def find_videos(directory: str | Path, recursive: bool = False) -> list[Path]:
     )
 
 
+
+_SSIM_RE = re.compile(r"SSIM .*?All:(?P<all>[\d.]+)")
+
+
+def first_frame_ssim(path: str | Path, reference: str | Path) -> float:
+    """SSIM (0..1) between the clip's first frame and a reference image.
+
+    For image-to-video work the first frame is supposed to *be* the
+    reference; generators sometimes redraw it. The reference is scaled
+    to the clip's size first, so a higher-resolution still is fine.
+    1.0 is identical; a redrawn frame usually lands well under 0.9.
+    """
+    clip = _check_input_file(path)
+    ref = _check_input_file(reference)
+    ffmpeg = _require_tool("ffmpeg")
+    probe = probe_file(clip)
+    if probe.width is None or probe.height is None:
+        raise CutcheckError(f"could not read frame size of {clip}")
+    proc = _run(
+        [
+            ffmpeg, "-v", "info",
+            "-i", str(clip),
+            "-i", str(ref),
+            "-filter_complex",
+            "[0:v]trim=end_frame=1,setpts=PTS-STARTPTS,settb=AVTB[a];"
+            f"[1:v]scale={probe.width}:{probe.height},settb=AVTB[b];"
+            "[a][b]ssim",
+            "-frames:v", "1",
+            "-f", "null", "-",
+        ]
+    )
+    match = _SSIM_RE.search(proc.stderr)
+    if proc.returncode != 0 or match is None:
+        detail = proc.stderr.strip().splitlines()
+        raise CutcheckError(
+            f"ffmpeg could not compare first frame of {clip} "
+            f"with {ref}" + (f": {detail[-1]}" if detail else "")
+        )
+    return float(match["all"])
+
+
 @dataclass
 class CheckResult:
     """Outcome of the one-shot delivery gate for a single file."""
@@ -494,6 +535,7 @@ class CheckResult:
     black_checked: bool
     speech: dict | None  # {"pass", "detail", "segments"} or None if not asked
     loudness: dict | None = None  # {"pass", "detail", ...} or None if not asked
+    first_frame: dict | None = None  # {"pass", "detail", "ssim"} or None
     tolerance: float = 0.05
 
     @property
@@ -503,6 +545,7 @@ class CheckResult:
             and (not self.black_checked or not self.black_segments)
             and (self.speech is None or self.speech["pass"])
             and (self.loudness is None or self.loudness["pass"])
+            and (self.first_frame is None or self.first_frame["pass"])
         )
 
     @property
@@ -524,6 +567,8 @@ class CheckResult:
             out.append(f"loudness: {self.loudness['detail']}")
         if self.speech is not None and not self.speech["pass"]:
             out.append(f"speech: {self.speech['detail']}")
+        if self.first_frame is not None and not self.first_frame["pass"]:
+            out.append(f"first frame: {self.first_frame['detail']}")
         return out
 
     def to_dict(self) -> dict:
@@ -535,6 +580,8 @@ class CheckResult:
             payload["loudness"] = self.loudness
         if self.speech is not None:
             payload["speech"] = self.speech
+        if self.first_frame is not None:
+            payload["first_frame"] = self.first_frame
         payload["ok"] = self.ok
         payload["verdict"] = "PASS" if self.ok else "FAIL"
         payload["reasons"] = self.reasons
@@ -556,6 +603,8 @@ def run_check(
     model: str = "small",
     expect_lufs: float | None = None,
     lufs_tolerance: float = 1.0,
+    first_frame_ref: str | Path | None = None,
+    first_frame_min_ssim: float = 0.90,
 ) -> CheckResult:
     """The delivery gate: spec assertions + black frames (+ speech)."""
     probe = probe_file(path)
@@ -625,6 +674,20 @@ def run_check(
                 **measured.to_dict(),
             }
 
+    first_frame_info: dict | None = None
+    if first_frame_ref is not None:
+        ssim = first_frame_ssim(path, first_frame_ref)
+        first_frame_info = {
+            "pass": ssim >= first_frame_min_ssim,
+            "detail": (
+                f"SSIM {ssim:.3f} vs {first_frame_ref} "
+                f"(need >= {first_frame_min_ssim:g})"
+            ),
+            "ssim": round(ssim, 4),
+            "min_ssim": first_frame_min_ssim,
+            "reference": str(first_frame_ref),
+        }
+
     return CheckResult(
         probe=probe,
         assertions=assertions,
@@ -632,6 +695,7 @@ def run_check(
         black_checked=not allow_black,
         speech=speech_info,
         loudness=loudness_info,
+        first_frame=first_frame_info,
         tolerance=tolerance,
     )
 

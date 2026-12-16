@@ -21,6 +21,7 @@ sys.path.insert(0, str(SRC_DIR))
 
 from cutcheck.core import (  # noqa: E402
     black_segments,
+    first_frame_ssim,
     measure_loudness,
     probe_file,
 )
@@ -471,6 +472,48 @@ class CutcheckTestCase(unittest.TestCase):
         proc = run_cli("speech", str(self.sample))
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("cutcheck[speech]", proc.stdout)
+
+    # -- first frame ----------------------------------------------------
+
+    def _still(self, name: str, source: str) -> Path:
+        out = self.dir / name
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-i", source,
+             "-frames:v", "1", str(out)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return out
+
+    def test_first_frame_matches_itself(self):
+        ref = self._still("ref.png", str(self.good))
+        self.assertGreater(first_frame_ssim(self.good, ref), 0.99)
+        proc = run_cli(
+            "check", str(self.good), "--first-frame", str(ref), "--json",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertTrue(payload["first_frame"]["pass"])
+        self.assertEqual(payload["verdict"], "PASS")
+
+    def test_first_frame_redrawn_fails(self):
+        black = self.dir / "black.png"
+        proc = subprocess.run(
+            ["ffmpeg", "-v", "error", "-y", "-f", "lavfi",
+             "-i", "color=black:size=1280x720", "-frames:v", "1", str(black)],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertLess(first_frame_ssim(self.good, black), 0.9)
+        proc = run_cli("check", str(self.good), "--first-frame", str(black))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("[FAIL] first frame", proc.stdout)
+        self.assertIn("verdict: FAIL", proc.stdout)
+
+    def test_first_frame_rejects_directory(self):
+        ref = self._still("ref2.png", str(self.good))
+        proc = run_cli("check", str(self.dir), "--first-frame", str(ref))
+        self.assertEqual(proc.returncode, 2, proc.stderr)
 
 
 if __name__ == "__main__":

@@ -119,6 +119,8 @@ def _check_kwargs(args: argparse.Namespace, config: dict) -> dict:
         "model": args.model,
         "expect_lufs": expect_lufs,
         "lufs_tolerance": args.lufs_tolerance,
+        "first_frame_ref": args.first_frame,
+        "first_frame_min_ssim": args.first_frame_min_ssim,
     }
 
 
@@ -144,6 +146,9 @@ def _print_check_result(result, args: argparse.Namespace) -> None:
     if result.loudness is not None:
         mark = "PASS" if result.loudness["pass"] else "FAIL"
         print(f"[{mark}] loudness: {result.loudness['detail']}")
+    if result.first_frame is not None:
+        mark = "PASS" if result.first_frame["pass"] else "FAIL"
+        print(f"[{mark}] first frame: {result.first_frame['detail']}")
     if result.speech is not None:
         mark = "PASS" if result.speech["pass"] else "FAIL"
         print(f"[{mark}] speech: {result.speech['detail']}")
@@ -156,6 +161,11 @@ def cmd_check(args: argparse.Namespace) -> int:
     """One-shot delivery gate for a file, or every video in a directory."""
     config = load_config()
     target = Path(args.file)
+    if target.is_dir() and args.first_frame:
+        raise CutcheckError(
+            "--first-frame compares one clip with one reference image; "
+            "it does not apply to a directory"
+        )
     if target.is_dir():
         return _cmd_check_batch(args, target, config)
     if args.recursive:
@@ -408,6 +418,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--lufs-tolerance", type=float, default=1.0, metavar="LU",
         help="allowed loudness deviation (default: 1.0)",
+    )
+    p.add_argument(
+        "--first-frame", metavar="IMAGE",
+        help="also fail unless the first frame matches this reference "
+        "image (SSIM, for image-to-video deliveries)",
+    )
+    p.add_argument(
+        "--first-frame-min-ssim", type=float, default=0.90, metavar="0..1",
+        help="minimum first-frame SSIM to pass (default: 0.90)",
     )
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_check)

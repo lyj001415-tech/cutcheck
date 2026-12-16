@@ -61,6 +61,12 @@ options worth knowing:
   check fails rather than quietly passing)
 - `--expect-lufs` / `--lufs-tolerance` — integrated loudness gate,
   `-14` is what most platforms normalize to
+- `--first-frame IMAGE` — for image-to-video work: fail unless the
+  clip's first frame still matches the reference image you fed the
+  generator (SSIM, `--first-frame-min-ssim` sets the bar, default
+  0.90). Generators like to quietly redraw the first frame; this
+  catches that. The reference is scaled to the clip, so a
+  higher-resolution still is fine.
 - `--json` — machine-readable output, including `"verdict"` and the list
   of failure `"reasons"`
 
