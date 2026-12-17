@@ -6,6 +6,13 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Python floor is 3.11, not 3.10: the config loader uses `tomllib`
+  from the standard library, which only exists from 3.11. The first
+  CI run caught this — 3.10 failed at import. `requires-python`,
+  the README, and the CI matrix now all say 3.11+.
+
 ### Added
 
 - `cutcheck cuts` — list hard scene cuts with timestamps (ffmpeg

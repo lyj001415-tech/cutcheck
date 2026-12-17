@@ -12,7 +12,7 @@ work is done by `ffmpeg`/`ffprobe`, which you probably already have.
 
 ## Install
 
-Needs Python 3.10+ and `ffmpeg`/`ffprobe` on your `PATH`. It's not on
+Needs Python 3.11+ and `ffmpeg`/`ffprobe` on your `PATH`. It's not on
 PyPI yet, so install from a clone:
 
 ```sh
