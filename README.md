@@ -67,6 +67,11 @@ options worth knowing:
   0.90). Generators like to quietly redraw the first frame; this
   catches that. The reference is scaled to the clip, so a
   higher-resolution still is fine.
+- `--max-cuts N` — fail if the clip has more than N hard scene cuts.
+  `0` is the one I use for a clip that should be a single continuous
+  take; generators sometimes splice a jump into the middle.
+  `--cut-threshold` sets the scene-change score that counts as a cut
+  (default 0.4)
 - `--json` — machine-readable output, including `"verdict"` and the list
   of failure `"reasons"`
 
@@ -205,6 +210,23 @@ cutcheck black deliver/clip_c.mp4
 `--min-duration` and `--threshold` tune what counts as black;
 `--json` is supported.
 
+### cuts
+
+Hard scene cuts with timestamps, from ffmpeg's scene-change score. A
+cross-dissolve spreads the change over many frames and stays under the
+default threshold, so this lists splices, not transitions:
+
+```sh
+cutcheck cuts deliver/clip_a.mp4
+```
+
+```
+1 hard cut(s) in deliver/clip_a.mp4:
+  4.000s (scene score 0.912)
+```
+
+`--threshold` tunes what counts (default 0.4); `--json` is supported.
+
 ### trim
 
 Generators love returning 10s when you asked for 8s. This trims to an
@@ -239,8 +261,6 @@ picks the whisper model (default `small`).
 
 ## Things I might add
 
-- A scene-cut list with timestamps
-- Checking a clip against its first-frame reference image
 - A GitHub Action wrapper, if anyone ends up wanting this in CI
 
 No promises on timing; I add things when my own workflow needs them.

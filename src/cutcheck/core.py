@@ -526,6 +526,64 @@ def first_frame_ssim(path: str | Path, reference: str | Path) -> float:
 
 
 @dataclass
+class SceneCut:
+    time: float
+    score: float
+
+    def to_dict(self) -> dict:
+        return {"time": round(self.time, 3), "score": round(self.score, 3)}
+
+
+_CUT_TIME_RE = re.compile(r"pts_time:(?P<time>[\d.]+)")
+_CUT_SCORE_RE = re.compile(r"lavfi\.scene_score=(?P<score>[\d.]+)")
+
+
+def scene_cuts(path: str | Path, threshold: float = 0.4) -> list[SceneCut]:
+    """Hard scene cuts in a clip, via ffmpeg's scene-change score.
+
+    A clip that is supposed to be one continuous take should have none;
+    generators sometimes splice a jump into the middle. ``threshold``
+    is ffmpeg's scene score (0..1): a real cut scores near 1, ordinary
+    camera motion stays well under 0.4. A cross-dissolve spreads the
+    change over many frames and usually stays under the bar too, so
+    this lists hard cuts, not transitions.
+    """
+    p = _check_input_file(path)
+    if not 0 < threshold < 1:
+        raise CutcheckError(
+            f"scene threshold must be between 0 and 1, got {threshold:g}"
+        )
+    ffmpeg = _require_tool("ffmpeg")
+    proc = _run(
+        [
+            ffmpeg, "-v", "info",
+            "-i", str(p),
+            "-vf", f"select='gt(scene,{threshold:g})',metadata=print",
+            "-an",
+            "-f", "null", "-",
+        ]
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip().splitlines()
+        raise CutcheckError(
+            f"ffmpeg could not scan {p} for cuts"
+            + (f": {detail[-1]}" if detail else "")
+        )
+    cuts: list[SceneCut] = []
+    pending_time: float | None = None
+    for line in proc.stderr.splitlines():
+        time_match = _CUT_TIME_RE.search(line)
+        if time_match:
+            pending_time = float(time_match["time"])
+            continue
+        score_match = _CUT_SCORE_RE.search(line)
+        if score_match and pending_time is not None:
+            cuts.append(SceneCut(pending_time, float(score_match["score"])))
+            pending_time = None
+    return cuts
+
+
+@dataclass
 class CheckResult:
     """Outcome of the one-shot delivery gate for a single file."""
 
@@ -536,6 +594,7 @@ class CheckResult:
     speech: dict | None  # {"pass", "detail", "segments"} or None if not asked
     loudness: dict | None = None  # {"pass", "detail", ...} or None if not asked
     first_frame: dict | None = None  # {"pass", "detail", "ssim"} or None
+    cuts: dict | None = None  # {"pass", "detail", "cuts"} or None
     tolerance: float = 0.05
 
     @property
@@ -546,6 +605,7 @@ class CheckResult:
             and (self.speech is None or self.speech["pass"])
             and (self.loudness is None or self.loudness["pass"])
             and (self.first_frame is None or self.first_frame["pass"])
+            and (self.cuts is None or self.cuts["pass"])
         )
 
     @property
@@ -569,6 +629,8 @@ class CheckResult:
             out.append(f"speech: {self.speech['detail']}")
         if self.first_frame is not None and not self.first_frame["pass"]:
             out.append(f"first frame: {self.first_frame['detail']}")
+        if self.cuts is not None and not self.cuts["pass"]:
+            out.append(f"cuts: {self.cuts['detail']}")
         return out
 
     def to_dict(self) -> dict:
@@ -582,6 +644,8 @@ class CheckResult:
             payload["speech"] = self.speech
         if self.first_frame is not None:
             payload["first_frame"] = self.first_frame
+        if self.cuts is not None:
+            payload["cuts"] = self.cuts
         payload["ok"] = self.ok
         payload["verdict"] = "PASS" if self.ok else "FAIL"
         payload["reasons"] = self.reasons
@@ -605,6 +669,8 @@ def run_check(
     lufs_tolerance: float = 1.0,
     first_frame_ref: str | Path | None = None,
     first_frame_min_ssim: float = 0.90,
+    max_cuts: int | None = None,
+    cut_threshold: float = 0.4,
 ) -> CheckResult:
     """The delivery gate: spec assertions + black frames (+ speech)."""
     probe = probe_file(path)
@@ -688,6 +754,24 @@ def run_check(
             "reference": str(first_frame_ref),
         }
 
+    cuts_info: dict | None = None
+    if max_cuts is not None:
+        if max_cuts < 0:
+            raise CutcheckError(f"max cuts must be >= 0, got {max_cuts}")
+        found_cuts = scene_cuts(path, threshold=cut_threshold)
+        stamps = ", ".join(f"{cut.time:.3f}s" for cut in found_cuts)
+        cuts_info = {
+            "pass": len(found_cuts) <= max_cuts,
+            "detail": (
+                f"{len(found_cuts)} hard cut(s)"
+                + (f" at {stamps}" if stamps else "")
+                + f" (allowed at most {max_cuts})"
+            ),
+            "max_cuts": max_cuts,
+            "threshold": cut_threshold,
+            "cuts": [cut.to_dict() for cut in found_cuts],
+        }
+
     return CheckResult(
         probe=probe,
         assertions=assertions,
@@ -696,6 +780,7 @@ def run_check(
         speech=speech_info,
         loudness=loudness_info,
         first_frame=first_frame_info,
+        cuts=cuts_info,
         tolerance=tolerance,
     )
 

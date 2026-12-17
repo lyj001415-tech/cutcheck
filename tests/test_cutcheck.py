@@ -24,6 +24,7 @@ from cutcheck.core import (  # noqa: E402
     first_frame_ssim,
     measure_loudness,
     probe_file,
+    scene_cuts,
 )
 
 
@@ -509,6 +510,37 @@ class CutcheckTestCase(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stderr)
         self.assertIn("[FAIL] first frame", proc.stdout)
         self.assertIn("verdict: FAIL", proc.stdout)
+
+    # -- cuts -----------------------------------------------------------
+    # The sample is testsrc2 / black / testsrc2, so it has hard cuts at
+    # 2s and 3s; the clean clip is one continuous take.
+
+    def test_cuts_finds_sample_cuts(self):
+        cuts = scene_cuts(self.sample)
+        self.assertEqual(len(cuts), 2)
+        self.assertAlmostEqual(cuts[0].time, 2.0, delta=0.1)
+        self.assertAlmostEqual(cuts[1].time, 3.0, delta=0.1)
+
+    def test_cuts_clean_clip_has_none(self):
+        self.assertEqual(scene_cuts(self.good), [])
+        proc = run_cli("cuts", str(self.good), "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["cuts"], [])
+
+    def test_check_max_cuts_gate(self):
+        proc = run_cli(
+            "check", str(self.sample), "--allow-black",
+            "--max-cuts", "0", "--json",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["cuts"]["pass"])
+        self.assertEqual(len(payload["cuts"]["cuts"]), 2)
+        proc = run_cli(
+            "check", str(self.good), "--max-cuts", "0",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] cuts", proc.stdout)
 
     def test_first_frame_rejects_directory(self):
         ref = self._still("ref2.png", str(self.good))

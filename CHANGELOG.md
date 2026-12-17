@@ -8,6 +8,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `cutcheck cuts` — list hard scene cuts with timestamps (ffmpeg
+  scene-change score, `--threshold`, default 0.4), and
+  `check --max-cuts N` to gate on them (`0` for a clip that should be
+  one continuous take). Cross-dissolves stay under the bar.
+
 - `check --first-frame IMAGE` — fail unless the clip's first frame
   matches the reference image (ffmpeg SSIM, `--first-frame-min-ssim`,
   default 0.90), for image-to-video deliveries where the generator

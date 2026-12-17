@@ -30,6 +30,7 @@ from .core import (
     parse_timestamps,
     probe_file,
     run_check,
+    scene_cuts,
     trim_video,
 )
 
@@ -121,6 +122,8 @@ def _check_kwargs(args: argparse.Namespace, config: dict) -> dict:
         "lufs_tolerance": args.lufs_tolerance,
         "first_frame_ref": args.first_frame,
         "first_frame_min_ssim": args.first_frame_min_ssim,
+        "max_cuts": args.max_cuts,
+        "cut_threshold": args.cut_threshold,
     }
 
 
@@ -149,6 +152,9 @@ def _print_check_result(result, args: argparse.Namespace) -> None:
     if result.first_frame is not None:
         mark = "PASS" if result.first_frame["pass"] else "FAIL"
         print(f"[{mark}] first frame: {result.first_frame['detail']}")
+    if result.cuts is not None:
+        mark = "PASS" if result.cuts["pass"] else "FAIL"
+        print(f"[{mark}] cuts: {result.cuts['detail']}")
     if result.speech is not None:
         mark = "PASS" if result.speech["pass"] else "FAIL"
         print(f"[{mark}] speech: {result.speech['detail']}")
@@ -275,6 +281,28 @@ def cmd_black(args: argparse.Namespace) -> int:
                 f"  {seg.start:.3f}s - {seg.end:.3f}s "
                 f"(duration {seg.duration:.3f}s)"
             )
+    return 0
+
+
+def cmd_cuts(args: argparse.Namespace) -> int:
+    cuts = scene_cuts(args.file, threshold=args.threshold)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "file": args.file,
+                    "threshold": args.threshold,
+                    "cuts": [cut.to_dict() for cut in cuts],
+                },
+                indent=2,
+            )
+        )
+    elif not cuts:
+        print(f"no hard cuts found in {args.file}")
+    else:
+        print(f"{len(cuts)} hard cut(s) in {args.file}:")
+        for cut in cuts:
+            print(f"  {cut.time:.3f}s (scene score {cut.score:.3f})")
     return 0
 
 
@@ -428,6 +456,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--first-frame-min-ssim", type=float, default=0.90, metavar="0..1",
         help="minimum first-frame SSIM to pass (default: 0.90)",
     )
+    p.add_argument(
+        "--max-cuts", type=int, metavar="N",
+        help="also fail if the clip has more than N hard scene cuts "
+        "(0 for a clip that should be one continuous take)",
+    )
+    p.add_argument(
+        "--cut-threshold", type=float, default=0.4, metavar="0..1",
+        help="scene-change score that counts as a cut (default: 0.4)",
+    )
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_check)
 
@@ -472,6 +509,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_black)
+
+    p = sub.add_parser(
+        "cuts", help="list hard scene cuts with timestamps"
+    )
+    p.add_argument("file")
+    p.add_argument(
+        "--threshold",
+        type=float,
+        default=0.4,
+        metavar="0..1",
+        help="scene-change score that counts as a cut (default: 0.4)",
+    )
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_cuts)
 
     p = sub.add_parser("trim", help="trim to an exact duration (re-encoded)")
     p.add_argument("file")
