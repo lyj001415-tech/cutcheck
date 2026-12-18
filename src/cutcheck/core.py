@@ -584,6 +584,82 @@ def scene_cuts(path: str | Path, threshold: float = 0.4) -> list[SceneCut]:
 
 
 @dataclass
+class FreezeSegment:
+    start: float
+    end: float
+    duration: float
+
+    def to_dict(self) -> dict:
+        return {
+            "start": round(self.start, 3),
+            "end": round(self.end, 3),
+            "duration": round(self.duration, 3),
+        }
+
+
+_FREEZE_RE = re.compile(
+    r"freeze_(?P<kind>start|duration|end):\s*(?P<value>[\d.]+)"
+)
+
+
+def freeze_segments(
+    path: str | Path, min_duration: float = 1.0, noise_db: float = -60.0
+) -> list[FreezeSegment]:
+    """Frozen (motionless) segments, via ffmpeg's freezedetect.
+
+    Generators sometimes stall: the picture stops moving for a second
+    or more while the clip keeps playing. Slow camera moves still
+    change every frame, so they stay clear of the default noise floor
+    (-60 dB); a held still or a stalled tail does not. A freeze that
+    runs to the end of the file has no end timestamp in ffmpeg's log,
+    so the clip duration closes it.
+    """
+    p = _check_input_file(path)
+    if min_duration <= 0:
+        raise CutcheckError(
+            f"freeze min duration must be > 0, got {min_duration:g}"
+        )
+    ffmpeg = _require_tool("ffmpeg")
+    proc = _run(
+        [
+            ffmpeg, "-v", "info",
+            "-i", str(p),
+            "-vf", f"freezedetect=n={noise_db:g}dB:d={min_duration:g}",
+            "-an",
+            "-f", "null", "-",
+        ]
+    )
+    if proc.returncode != 0:
+        detail = proc.stderr.strip().splitlines()
+        raise CutcheckError(
+            f"ffmpeg could not scan {p} for freezes"
+            + (f": {detail[-1]}" if detail else "")
+        )
+    segments: list[FreezeSegment] = []
+    start: float | None = None
+    duration: float | None = None
+    for line in proc.stderr.splitlines():
+        m = _FREEZE_RE.search(line)
+        if not m:
+            continue
+        value = float(m["value"])
+        if m["kind"] == "start":
+            start, duration = value, None
+        elif m["kind"] == "duration" and start is not None:
+            duration = value
+        elif m["kind"] == "end" and start is not None:
+            segments.append(FreezeSegment(
+                start, value,
+                duration if duration is not None else value - start,
+            ))
+            start = duration = None
+    if start is not None:
+        end = probe_file(p).duration or start
+        segments.append(FreezeSegment(start, end, end - start))
+    return segments
+
+
+@dataclass
 class CheckResult:
     """Outcome of the one-shot delivery gate for a single file."""
 
@@ -595,6 +671,7 @@ class CheckResult:
     loudness: dict | None = None  # {"pass", "detail", ...} or None if not asked
     first_frame: dict | None = None  # {"pass", "detail", "ssim"} or None
     cuts: dict | None = None  # {"pass", "detail", "cuts"} or None
+    freeze: dict | None = None  # {"pass", "detail", "segments"} or None
     tolerance: float = 0.05
 
     @property
@@ -606,6 +683,7 @@ class CheckResult:
             and (self.loudness is None or self.loudness["pass"])
             and (self.first_frame is None or self.first_frame["pass"])
             and (self.cuts is None or self.cuts["pass"])
+            and (self.freeze is None or self.freeze["pass"])
         )
 
     @property
@@ -631,6 +709,8 @@ class CheckResult:
             out.append(f"first frame: {self.first_frame['detail']}")
         if self.cuts is not None and not self.cuts["pass"]:
             out.append(f"cuts: {self.cuts['detail']}")
+        if self.freeze is not None and not self.freeze["pass"]:
+            out.append(f"freeze: {self.freeze['detail']}")
         return out
 
     def to_dict(self) -> dict:
@@ -646,6 +726,8 @@ class CheckResult:
             payload["first_frame"] = self.first_frame
         if self.cuts is not None:
             payload["cuts"] = self.cuts
+        if self.freeze is not None:
+            payload["freeze"] = self.freeze
         payload["ok"] = self.ok
         payload["verdict"] = "PASS" if self.ok else "FAIL"
         payload["reasons"] = self.reasons
@@ -671,6 +753,8 @@ def run_check(
     first_frame_min_ssim: float = 0.90,
     max_cuts: int | None = None,
     cut_threshold: float = 0.4,
+    freeze: bool = False,
+    freeze_min_duration: float = 1.0,
 ) -> CheckResult:
     """The delivery gate: spec assertions + black frames (+ speech)."""
     probe = probe_file(path)
@@ -772,6 +856,25 @@ def run_check(
             "cuts": [cut.to_dict() for cut in found_cuts],
         }
 
+    freeze_info: dict | None = None
+    if freeze:
+        found_freezes = freeze_segments(
+            path, min_duration=freeze_min_duration
+        )
+        spans = ", ".join(
+            f"{s.start:.3f}s-{s.end:.3f}s" for s in found_freezes
+        )
+        freeze_info = {
+            "pass": not found_freezes,
+            "detail": (
+                f"{len(found_freezes)} frozen segment(s) ({spans})"
+                if found_freezes
+                else f"no frozen segments >= {freeze_min_duration:g}s"
+            ),
+            "min_duration": freeze_min_duration,
+            "segments": [s.to_dict() for s in found_freezes],
+        }
+
     return CheckResult(
         probe=probe,
         assertions=assertions,
@@ -781,6 +884,7 @@ def run_check(
         loudness=loudness_info,
         first_frame=first_frame_info,
         cuts=cuts_info,
+        freeze=freeze_info,
         tolerance=tolerance,
     )
 

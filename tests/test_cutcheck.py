@@ -22,6 +22,7 @@ sys.path.insert(0, str(SRC_DIR))
 from cutcheck.core import (  # noqa: E402
     black_segments,
     first_frame_ssim,
+    freeze_segments,
     measure_loudness,
     probe_file,
     scene_cuts,
@@ -541,6 +542,35 @@ class CutcheckTestCase(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("[PASS] cuts", proc.stdout)
+
+    # -- freeze ---------------------------------------------------------
+    # The sample's black second (2s-3s) is a still picture, so it is
+    # also a frozen segment; the clean clip never stops moving.
+
+    def test_freeze_finds_sample_freeze(self):
+        segments = freeze_segments(self.sample, min_duration=0.5)
+        self.assertEqual(len(segments), 1)
+        self.assertAlmostEqual(segments[0].start, 2.0, delta=0.1)
+        self.assertAlmostEqual(segments[0].end, 3.0, delta=0.1)
+
+    def test_freeze_clean_clip_has_none(self):
+        self.assertEqual(freeze_segments(self.good), [])
+        proc = run_cli("freeze", str(self.good), "--json")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["freeze_segments"], [])
+
+    def test_check_freeze_gate(self):
+        proc = run_cli(
+            "check", str(self.sample), "--allow-black",
+            "--freeze", "--freeze-min-duration", "0.5", "--json",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        payload = json.loads(proc.stdout)
+        self.assertFalse(payload["freeze"]["pass"])
+        self.assertEqual(len(payload["freeze"]["segments"]), 1)
+        proc = run_cli("check", str(self.good), "--freeze")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("[PASS] freeze", proc.stdout)
 
     def test_first_frame_rejects_directory(self):
         ref = self._still("ref2.png", str(self.good))

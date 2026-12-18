@@ -72,6 +72,10 @@ options worth knowing:
   take; generators sometimes splice a jump into the middle.
   `--cut-threshold` sets the scene-change score that counts as a cut
   (default 0.4)
+- `--freeze` — fail if the picture stops moving for
+  `--freeze-min-duration` seconds or longer (default 1.0). Generators
+  sometimes stall mid-clip or hold a still tail; slow camera moves
+  still change every frame and pass
 - `--json` — machine-readable output, including `"verdict"` and the list
   of failure `"reasons"`
 
@@ -226,6 +230,24 @@ cutcheck cuts deliver/clip_a.mp4
 ```
 
 `--threshold` tunes what counts (default 0.4); `--json` is supported.
+
+### freeze
+
+Frozen (motionless) segments, from ffmpeg's `freezedetect`. A stalled
+generator tail or a held still shows up here; ordinary slow motion
+does not:
+
+```sh
+cutcheck freeze deliver/clip_a.mp4
+```
+
+```
+1 frozen segment(s) in deliver/clip_a.mp4:
+  6.000s - 8.000s (duration 2.000s)
+```
+
+`--min-duration` tunes how long a freeze must last to report
+(default 1.0s); `--json` is supported.
 
 ### trim
 

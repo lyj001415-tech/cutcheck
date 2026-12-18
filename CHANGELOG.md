@@ -15,6 +15,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `cutcheck freeze` — list frozen (motionless) segments with
+  timestamps (ffmpeg `freezedetect`, `--min-duration`, default 1.0s),
+  and `check --freeze` to fail the gate on them. Slow camera moves
+  pass; a stalled tail does not.
 - `cutcheck cuts` — list hard scene cuts with timestamps (ffmpeg
   scene-change score, `--threshold`, default 0.4), and
   `check --max-cuts N` to gate on them (`0` for a clip that should be

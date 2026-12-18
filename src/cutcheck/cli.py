@@ -23,6 +23,7 @@ from .core import (
     contact_sheet,
     extract_frames,
     find_videos,
+    freeze_segments,
     get_preset,
     load_config,
     measure_loudness,
@@ -124,6 +125,8 @@ def _check_kwargs(args: argparse.Namespace, config: dict) -> dict:
         "first_frame_min_ssim": args.first_frame_min_ssim,
         "max_cuts": args.max_cuts,
         "cut_threshold": args.cut_threshold,
+        "freeze": args.freeze,
+        "freeze_min_duration": args.freeze_min_duration,
     }
 
 
@@ -155,6 +158,9 @@ def _print_check_result(result, args: argparse.Namespace) -> None:
     if result.cuts is not None:
         mark = "PASS" if result.cuts["pass"] else "FAIL"
         print(f"[{mark}] cuts: {result.cuts['detail']}")
+    if result.freeze is not None:
+        mark = "PASS" if result.freeze["pass"] else "FAIL"
+        print(f"[{mark}] freeze: {result.freeze['detail']}")
     if result.speech is not None:
         mark = "PASS" if result.speech["pass"] else "FAIL"
         print(f"[{mark}] speech: {result.speech['detail']}")
@@ -303,6 +309,30 @@ def cmd_cuts(args: argparse.Namespace) -> int:
         print(f"{len(cuts)} hard cut(s) in {args.file}:")
         for cut in cuts:
             print(f"  {cut.time:.3f}s (scene score {cut.score:.3f})")
+    return 0
+
+
+def cmd_freeze(args: argparse.Namespace) -> int:
+    segments = freeze_segments(args.file, min_duration=args.min_duration)
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "file": args.file,
+                    "freeze_segments": [s.to_dict() for s in segments],
+                },
+                indent=2,
+            )
+        )
+    elif not segments:
+        print(f"no frozen segments found in {args.file}")
+    else:
+        print(f"{len(segments)} frozen segment(s) in {args.file}:")
+        for seg in segments:
+            print(
+                f"  {seg.start:.3f}s - {seg.end:.3f}s "
+                f"(duration {seg.duration:.3f}s)"
+            )
     return 0
 
 
@@ -465,6 +495,16 @@ def build_parser() -> argparse.ArgumentParser:
         "--cut-threshold", type=float, default=0.4, metavar="0..1",
         help="scene-change score that counts as a cut (default: 0.4)",
     )
+    p.add_argument(
+        "--freeze",
+        action="store_true",
+        help="also fail if the picture freezes (stops moving) for "
+        "--freeze-min-duration or longer",
+    )
+    p.add_argument(
+        "--freeze-min-duration", type=float, default=1.0, metavar="SECONDS",
+        help="minimum frozen segment length to fail on (default: 1.0)",
+    )
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_check)
 
@@ -523,6 +563,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--json", action="store_true", help="machine-readable output")
     p.set_defaults(func=cmd_cuts)
+
+    p = sub.add_parser(
+        "freeze", help="list frozen (motionless) segments "
+        "(ffmpeg freezedetect)"
+    )
+    p.add_argument("file")
+    p.add_argument(
+        "--min-duration",
+        type=float,
+        default=1.0,
+        metavar="SECONDS",
+        help="minimum frozen segment length to report (default: 1.0)",
+    )
+    p.add_argument("--json", action="store_true", help="machine-readable output")
+    p.set_defaults(func=cmd_freeze)
 
     p = sub.add_parser("trim", help="trim to an exact duration (re-encoded)")
     p.add_argument("file")
